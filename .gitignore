@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+build/
+dist/
+
+# Configuração local e segredos
+config/config.yaml
+.env
+
+# Saídas do robô
+logs/
+data/
+*.log

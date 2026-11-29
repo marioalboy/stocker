@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+import pandas as pd
+
+from stocker.broker import AccountInfo, Broker, OrderResult, Side, SymbolSpec
+
+
+class FakeBroker(Broker):
+    """Corretora em memória para testes: executa tudo no último preço."""
+
+    def __init__(self, bars: dict[str, pd.DataFrame], is_demo: bool = True, equity: float = 10_000):
+        self.bars = bars
+        self.cursor = {s: len(df) for s, df in bars.items()}
+        self.is_demo = is_demo
+        self.equity = equity
+        self.positions: dict[str, float] = {}
+        self.orders: list[dict] = []
+        self.connected = False
+
+    def connect(self):
+        self.connected = True
+
+    def shutdown(self):
+        self.connected = False
+
+    def account(self):
+        return AccountInfo(1, "fake", self.is_demo, self.equity, self.equity)
+
+    def symbol_spec(self, symbol):
+        if symbol.startswith("WIN"):
+            return SymbolSpec(symbol, 5.0, 1, 1, 100)
+        return SymbolSpec(symbol, 0.01, 100, 100, 100_000)
+
+    def closed_bars(self, symbol, timeframe, count):
+        df = self.bars[symbol].iloc[: self.cursor[symbol]]
+        return df.iloc[-count:]
+
+    def last_price(self, symbol, side):
+        return float(self.closed_bars(symbol, "", 1)["close"].iloc[-1])
+
+    def position(self, symbol):
+        return self.positions.get(symbol, 0.0)
+
+    def market_order(self, symbol, side, volume, sl=None, tp=None, comment=""):
+        sign = 1 if side is Side.BUY else -1
+        self.positions[symbol] = self.positions.get(symbol, 0.0) + sign * volume
+        self.orders.append(dict(symbol=symbol, side=side, volume=volume, sl=sl, tp=tp))
+        return OrderResult(len(self.orders), self.last_price(symbol, side), volume)
+
+
+def make_bars(closes, start="2026-11-27 10:00", freq="5min") -> pd.DataFrame:
+    idx = pd.date_range(start, periods=len(closes), freq=freq)
+    closes = pd.Series(closes, index=idx, dtype=float)
+    return pd.DataFrame({
+        "open": closes.shift(1).fillna(closes.iloc[0]),
+        "high": closes + 1,
+        "low": closes - 1,
+        "close": closes,
+        "volume": 100,
+    })

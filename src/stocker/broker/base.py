@@ -1,0 +1,95 @@
+"""Interface que o motor usa para falar com a corretora."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from enum import Enum
+
+import pandas as pd
+
+
+class Side(str, Enum):
+    BUY = "buy"
+    SELL = "sell"
+
+
+class BrokerError(RuntimeError):
+    pass
+
+
+class LiveTradingBlocked(BrokerError):
+    """Tentativa de operar em conta real sem liberação explícita."""
+
+
+@dataclass(frozen=True)
+class AccountInfo:
+    login: int
+    server: str
+    is_demo: bool
+    balance: float
+    equity: float
+    currency: str = "BRL"
+
+
+@dataclass(frozen=True)
+class SymbolSpec:
+    symbol: str
+    tick_size: float
+    volume_min: float
+    volume_step: float
+    volume_max: float
+
+    def round_price(self, price: float) -> float:
+        ticks = round(price / self.tick_size)
+        # round() de novo limpa resíduo de ponto flutuante (ex.: 0.30000000000000004)
+        return round(ticks * self.tick_size, 8)
+
+    def round_volume(self, volume: float) -> float:
+        steps = int(volume / self.volume_step + 1e-9)
+        return round(steps * self.volume_step, 8)
+
+
+@dataclass(frozen=True)
+class OrderResult:
+    order_id: int
+    price: float
+    volume: float
+    comment: str = ""
+
+
+class Broker(ABC):
+    @abstractmethod
+    def connect(self) -> None: ...
+
+    @abstractmethod
+    def shutdown(self) -> None: ...
+
+    @abstractmethod
+    def account(self) -> AccountInfo: ...
+
+    @abstractmethod
+    def symbol_spec(self, symbol: str) -> SymbolSpec: ...
+
+    @abstractmethod
+    def closed_bars(self, symbol: str, timeframe: str, count: int) -> pd.DataFrame:
+        """Últimas `count` barras FECHADAS (sem a barra em formação)."""
+
+    @abstractmethod
+    def last_price(self, symbol: str, side: Side) -> float:
+        """Preço de execução estimado: ask para compra, bid para venda."""
+
+    @abstractmethod
+    def position(self, symbol: str) -> float:
+        """Posição líquida: positiva comprada, negativa vendida."""
+
+    @abstractmethod
+    def market_order(
+        self,
+        symbol: str,
+        side: Side,
+        volume: float,
+        sl: float | None = None,
+        tp: float | None = None,
+        comment: str = "",
+    ) -> OrderResult: ...

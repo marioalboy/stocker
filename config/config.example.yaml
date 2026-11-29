@@ -1,0 +1,55 @@
+# Copie para config/config.yaml e ajuste. config/config.yaml não vai para o git.
+# A senha do MT5 NUNCA fica aqui: use a variável de ambiente STOCKER_MT5_PASSWORD
+# (ou deixe o terminal já logado e não informe login/servidor).
+
+# Trava de segurança: com false o robô se recusa a operar em conta real.
+# Para liberar conta real é preciso true aqui E a variável de ambiente
+# STOCKER_LIVE_CONFIRM=EU_ACEITO_O_RISCO.
+allow_live: false
+
+# true = lê dados do MT5 e registra as ordens que enviaria, sem enviá-las.
+dry_run: true
+
+mt5:
+  terminal_path: null   # ex.: C:\Program Files\Rico - MetaTrader 5\terminal64.exe
+  login: null           # número da conta demo
+  server: null          # ex.: nome do servidor demo mostrado no MT5
+  magic: 260001         # identifica as ordens deste robô
+  deviation: 10         # desvio máximo de preço aceito (em ticks)
+
+session:
+  timezone: America/Sao_Paulo
+  start: "09:15"            # não abre posição antes disso
+  stop_new_entries: "17:00" # não abre posição depois disso
+  flatten_at: "17:45"       # zera tudo (day trade)
+
+risk:
+  max_daily_loss: 300.0     # R$: atingiu, zera posições e para no dia
+  max_trades_per_day: 10    # ordens de entrada/virada por dia, somando ativos
+
+instruments:
+  - symbol: WIN$AUTO        # resolve o contrato vigente (ex.: WINZ26)
+    timeframe: M5
+    volume: 1
+    max_volume: 2
+    point_value: 0.20       # R$ por ponto por contrato
+    stop_distance: 300      # em pontos (unidades de preço)
+    take_distance: 600
+    allow_short: true
+    strategy:
+      name: ma_cross
+      fast: 9
+      slow: 21
+
+  - symbol: PETR4
+    timeframe: M15
+    volume: 100             # lote padrão; mercado fracionário usa PETR4F
+    max_volume: 200
+    point_value: 1.0
+    stop_distance: 0.50     # R$ por ação
+    take_distance: 1.00
+    allow_short: false      # venda a descoberto exige aluguel na corretora
+    strategy:
+      name: ma_cross
+      fast: 9
+      slow: 21

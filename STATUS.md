@@ -143,6 +143,15 @@ máxima de N dias ou cruzamento da média de N dias; dinheiro parado rende CDI; 
   -2,8%. Ibovespa 2005–2026: +9,5% ao ano, queda 38% (só compra: +9,8%, queda 17%).
   As vendas somam de -0,8% a +2,9% ao ano conforme os parâmetros, contando o CDI da
   garantia. A venda não melhora o resultado e aumenta a pior queda.
+- **Robô ligado em 01/2024 com R$ 10 mil** (`--robo-desde 2024-01-01`; parâmetros
+  reescolhidos todo janeiro com os 5 anos anteriores), até 27/11/2026:
+
+  | | Valor final | Ganho por ano | Pior queda |
+  |---|---|---|---|
+  | Só compra | R$ 8.322 (sem o negócio a R$ 140: R$ 10.451) | -6,1% (+1,5%) | R$ 3.972 (R$ 1.867) |
+  | Compra e venda | R$ 7.894 (sem o negócio a R$ 140: R$ 9.914) | -7,8% (-0,3%) | R$ 4.189 (R$ 2.170) |
+  | Comprar e segurar | R$ 13.442 | +10,7% | R$ 3.379 |
+  | Só CDI | R$ 14.251 | +12,9% | R$ 0 |
 - Dados: Yahoo (Ibovespa desde 2000, BOVA11 desde 2013) e CDI do Banco Central
   (`scripts/baixar_dados_swing.py`); o MT5 da Clear só tem 5 anos de diário.
 

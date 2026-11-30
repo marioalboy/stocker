@@ -45,6 +45,8 @@ def main() -> None:
     ap.add_argument("--train-years", type=int, default=5)
     ap.add_argument("--no-cdi", action="store_true", help="dinheiro parado não rende")
     ap.add_argument("--short", action="store_true", help="também vende a descoberto")
+    ap.add_argument("--robo-desde", metavar="AAAA-MM-DD",
+                    help="simula o robô ligado nesta data com --capital, em reais e por ano")
     ap.add_argument("--borrow", type=float, default=0.01,
                     help="aluguel ao ano na venda (fração; padrão 0.01 = 1%%)")
     args = ap.parse_args()
@@ -85,7 +87,7 @@ def main() -> None:
     # 2) walk-forward por ano: escolhe nos `train_years` anteriores, testa no ano seguinte
     years = sorted(set(bars.index.year))
     test_years = [y for y in years if y - args.train_years >= years[0]]
-    rows, wf_parts = [], []
+    rows, wf_parts, chosen = [], [], {}
     for y in test_years:
         train = (bars.index.year >= y - args.train_years) & (bars.index.year < y)
         test = bars.index.year == y
@@ -95,6 +97,7 @@ def main() -> None:
             score = s["cagr"] / max(s["max_dd"], 1e-9)
             if score > best_score:
                 best, best_score = k, score
+        chosen[y] = best
         eq = runs[best].equity[test]
         prev = runs[best].equity[~test & (bars.index < bars.index[test][0])]
         base = prev.iloc[-1] if len(prev) else eq.iloc[0]
@@ -125,6 +128,50 @@ def main() -> None:
     print("|---|---|---|---|---|---|")
     for y, name, ret, bh, c, dd in rows:
         print(f"| {y} | {name} | {ret:+.1%} | {bh:+.1%} | {c:+.1%} | {dd:.0%} |")
+
+    if args.robo_desde:
+        robot_report(args, bars, cdi, runs, rows, wf_parts, test_years, chosen)
+
+
+def robot_report(args, bars, cdi, runs, rows, wf_parts, test_years, chosen) -> None:
+    """O robô ligado numa data com `capital`, reescolhendo os parâmetros todo começo de
+    ano; em reais, ano a ano, contra comprar e segurar e contra o CDI."""
+    start = pd.Timestamp(args.robo_desde)
+    years = [y for y in test_years if y >= start.year]
+    if not years:
+        print(f"\nsem anos de teste a partir de {start:%Y}")
+        return
+    cap = args.capital
+    level = {"robô": cap, "comprar e segurar": cap, "só CDI": cap}
+    curves = {k: [] for k in level}
+    print(f"\n## Robô ligado em {years[0]} com R$ {cap:,.0f} (parâmetros reescolhidos todo ano)\n")
+    print("| ano | parâmetros | operações | robô | comprar e segurar | só CDI |")
+    print("|---|---|---|---|---|---|")
+    for y in years:
+        part = wf_parts[test_years.index(y)]
+        test = bars.index.year == y
+        close = bars["close"][test]
+        prev_close = bars["close"][bars.index < close.index[0]].iloc[-1]
+        cdi_curve = (1 + cdi.reindex(bars.index[test]).fillna(0)).cumprod()
+        growth = {"robô": part, "comprar e segurar": close / prev_close, "só CDI": cdi_curve}
+        cells = []
+        for k, g in growth.items():
+            curves[k].append(g * level[k])
+            gain = level[k] * (g.iloc[-1] - 1)
+            cells.append(f"R$ {gain:+,.0f} ({g.iloc[-1] - 1:+.1%})")
+            level[k] *= g.iloc[-1]
+        key = chosen[y]
+        n = sum(t.entry_time.year == y for t in runs[key].trades)
+        print(f"| {y} | {label(*key)} | {n} | " + " | ".join(cells) + " |")
+    print("\n| | valor final | ganho total | ganho por ano | pior queda |")
+    print("|---|---|---|---|---|")
+    for k, parts in curves.items():
+        curve = pd.concat(parts)
+        span = (curve.index[-1] - bars.index[bars.index.year == years[0]][0]).days / 365.25
+        per_year = (level[k] / cap) ** (1 / span) - 1
+        dd = float((curve.cummax() - curve).max())
+        print(f"| {k} | R$ {level[k]:,.0f} | R$ {level[k] - cap:+,.0f} | {per_year:+.1%} "
+              f"(R$ {cap * per_year:+,.0f}) | R$ {dd:,.0f} |")
 
 
 if __name__ == "__main__":

@@ -19,6 +19,8 @@ from .strategy import Strategy, build_strategy
 
 log = logging.getLogger(__name__)
 
+MIN_LIVE_BARS = 500  # barras buscadas a cada ciclo, no mínimo (ver _step_slot)
+
 
 def _sign(x: float) -> int:
     return (x > 0) - (x < 0)
@@ -145,8 +147,11 @@ class Engine:
                 log.error("%s: %s", slot.symbol, exc)
 
     def _step_slot(self, slot: _Slot, now: datetime) -> None:
+        # Indicadores com suavização de Wilder (ATR, ADX) dependem de todo o histórico
+        # recebido: com poucas barras o valor ao vivo diverge do backtest. No adx_trend
+        # (período 20) 123 barras erravam a posição em 2,6% dos casos; 250 já zeravam.
         bars = self.broker.closed_bars(slot.symbol, slot.cfg.timeframe,
-                                       max(slot.strategy.warmup * 3, 100))
+                                       max(slot.strategy.warmup * 3, MIN_LIVE_BARS))
         last = bars.index[-1]
         if slot.last_bar is not None and last <= slot.last_bar:
             return  # nenhuma barra nova fechou

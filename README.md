@@ -109,6 +109,21 @@ stocker backtest 'WIN$AUTO' dados\win_m5.csv --cost 1.5   # R$ por contrato por 
 stocker backtest PETR4 dados\petr4_d1.csv --cost 0.01
 ```
 
+Otimização de parâmetros com validação **walk-forward** (escolhe a melhor combinação da
+grade em 12 meses, mede nos 3 meses seguintes e anda a janela; só o resultado dessas
+janelas de teste vale como estimativa):
+
+```powershell
+stocker optimize 'WIN$AUTO' dados\win_m5.csv --strategy opening_range --cost 1.5 --out docs\otimizacao\opening_range_m5.md
+stocker optimize 'WIN$AUTO' dados\win_m5.csv --strategy adx_trend --timeframe M15 --cost 1.5
+```
+
+As grades ficam em `optimize.py` (`DEFAULT_GRIDS`); `--timeframe` agrupa as barras do CSV
+(ex.: M15 a partir de M5); `--train`/`--test` mudam as janelas, em meses. Só vale para
+ativos com `day_trade: true`. O relatório compara o walk-forward com os parâmetros
+fixos do config e lista as melhores combinações no histórico inteiro (essas são
+otimistas: foram escolhidas olhando os mesmos dados).
+
 O primeiro argumento é o `symbol` como está no config (é de lá que vêm a estratégia e
 os parâmetros). Na Clear não há corretagem: o custo é emolumento da B3 + slippage.
 

@@ -41,13 +41,49 @@
 - Git no Windows: o do GitHub Desktop (`%LOCALAPPDATA%\GitHubDesktop\app-*\resources\app\git\cmd`),
   fora do PATH.
 
+## Otimização walk-forward no WIN (30/11/2026)
+`stocker optimize`: treino 12 meses, teste 3 meses, custo R$ 1,50/lado; fora da amostra
+de 06/2024 a 11/2026. Relatórios em `docs/otimizacao/`.
+
+| Estratégia | Walk-forward (fora da amostra) | Parâmetros fixos no mesmo período |
+|---|---|---|
+| `opening_range` M5 | R$ -2.610 (PF 0,88) | R$ +2.568 (PF 1,12, config) |
+| `bollinger_vwap` M5 | R$ -4.891 (PF 0,87) | R$ -8.783 (padrão) |
+| `adx_trend` M15 | R$ +1.674 (PF 1,05) | R$ +1.540 (padrão) |
+| `adx_trend` M5 | R$ +4.724 (PF 1,15, Sharpe 0,81) | R$ +341 (padrão) |
+
+- `bollinger_vwap` perde com qualquer combinação: descartar no WIN.
+- `opening_range`: otimizar piora (sinal de ajuste ao ruído). O `max_range` em pontos
+  absolutos não acompanha a alta do índice (~105 mil → ~178 mil) e zera as entradas em
+  2026; precisa virar relativo (ex.: em ATRs ou % do preço).
+- `adx_trend` M5 é a única candidata: região estável `adx_period` 20, `adx_min` 30–35
+  positiva no histórico inteiro. Mas a vantagem é fina: com a grade menor (36
+  combinações) o walk-forward deu R$ +8.203; com a ampliada (80), R$ +4.724; com custo
+  dobrado (R$ 3,00/lado), R$ +2.578 (PF 1,09). Os parâmetros escolhidos mudam bastante
+  de uma janela para outra.
+
+## Teste na demo (desde 30/11/2026)
+- `config/config.yaml` local: só WIN$AUTO M5 com `adx_trend` (`adx_period` 20,
+  `adx_min` 30, `atr_period` 14, `atr_mult` 2), `dry_run: false`; PETR4/rsi2 fora.
+- Referência no backtest (05/2023–11/2026, custo R$ 1,50/lado): 810 operações,
+  R$ +8.258,60, acerto 38%, drawdown R$ 2.341,40 (~1 operação por pregão, ~R$ 10 cada).
+- O robô ao vivo passou a buscar no mínimo 500 barras: com 123, o ADX ainda não tinha
+  convergido e a posição divergia do backtest em 2,6% das barras.
+- Como avaliar: com média de ~R$ 10 por operação, o P&L da demo leva meses para
+  dizer algo. O teste útil é conferir operação por operação: reexportar o período,
+  rodar o backtest e comparar entradas/saídas com o log (`logs/stocker.log`).
+- O WINZ26 vence em dezembro; a rolagem automática para o WING27 entra no teste.
+
 ## Próximos passos
 (A lista abaixo foi escrita para o caminho A; os itens 3 e 4, de Profit/NTSL, deixam de
 valer, e os dados históricos passam a vir do próprio MT5.)
 1. ~~Implementar as estratégias candidatas~~ (feito em 30/11/2026: `opening_range`,
    `bollinger_vwap`, `adx_trend`, `rsi2`; backtest com zeragem e janela de entradas;
    opção `day_trade: false` para o IFR(2) dormir posicionado).
-2. Otimização de parâmetros com validação fora da amostra e tabela comparativa.
+2. ~~Otimização de parâmetros com validação fora da amostra e tabela comparativa~~
+   (feito em 30/11/2026; ver acima). Seguem: `max_range` relativo no `opening_range`;
+   `adx_trend` M5 (ex.: `adx_period` 20, `adx_min` 30, `atr_mult` 2) em dry-run/demo
+   para comparar o ao vivo com o backtest.
 3. Ler o CSV no formato exportado pelo Profit.
 4. Gerar o código NTSL da estratégia escolhida e conferir o backtest do Profit contra o do Python.
 5. Atualizar o README (MT5 passa a ser opcional).

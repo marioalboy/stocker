@@ -89,47 +89,52 @@ def run_backtest(
         trades.append(Trade(entry_time, when, pos, entry_price, price, volume, pnl, reason))
         pos = 0
 
-    def entries_allowed(t: pd.Timestamp) -> bool:
-        return (entry_start is None or t.time() >= entry_start) and (
-            entry_end is None or t.time() < entry_end
+    def entries_allowed(clock: time) -> bool:
+        return (entry_start is None or clock >= entry_start) and (
+            entry_end is None or clock < entry_end
         )
 
-    for i in range(1, len(bars)):
-        bar = bars.iloc[i]
-        t = bars.index[i]
-        prev_t = bars.index[i - 1]
-        if flatten_at is not None and pos != 0 and t.date() != prev_t.date():
-            close(prev_t, bars["close"].iloc[i - 1], "zeragem")
+    # arrays em vez de bars.iloc[i]: o laço roda centenas de vezes na otimização
+    index = bars.index
+    opens, highs, lows, closes = (bars[c].to_numpy(float) for c in ("open", "high", "low", "close"))
+    signals = targets.to_numpy(int)
+    days = index.normalize()
+    clock = [t.time() for t in index] if (flatten_at or entry_start or entry_end) else None
 
-        signal = int(targets.iloc[i - 1])
+    for i in range(1, len(bars)):
+        t = index[i]
+        if flatten_at is not None and pos != 0 and days[i] != days[i - 1]:
+            close(index[i - 1], closes[i - 1], "zeragem")
+
+        signal = int(signals[i - 1])
         if signal != blocked_dir:
             blocked_dir = 0
         desired = 0 if signal == blocked_dir else signal
         reason = "sinal"
-        if flatten_at is not None and t.time() >= flatten_at:
+        if flatten_at is not None and clock[i] >= flatten_at:
             desired, reason = 0, "zeragem"
-        elif desired not in (0, pos) and not entries_allowed(t):
+        elif desired not in (0, pos) and clock is not None and not entries_allowed(clock[i]):
             desired = 0  # fora da janela: não abre nem vira, só zera
 
         # 1) execução na abertura conforme o sinal da barra anterior
         if desired != pos:
             if pos != 0:
-                close(t, bar["open"], reason)
+                close(t, opens[i], reason)
             if desired != 0:
-                pos, entry_price, entry_time = desired, bar["open"], t
+                pos, entry_price, entry_time = desired, opens[i], t
 
         # 2) stop / alvo dentro da barra
         if pos != 0:
             stop = entry_price - pos * stop_distance if stop_distance else None
             take = entry_price + pos * take_distance if take_distance else None
-            hit_stop = stop is not None and (bar["low"] <= stop if pos > 0 else bar["high"] >= stop)
-            hit_take = take is not None and (bar["high"] >= take if pos > 0 else bar["low"] <= take)
+            hit_stop = stop is not None and (lows[i] <= stop if pos > 0 else highs[i] >= stop)
+            hit_take = take is not None and (highs[i] >= take if pos > 0 else lows[i] <= take)
             if hit_stop or hit_take:
                 blocked_dir = pos
                 close(t, stop if hit_stop else take, "stop" if hit_stop else "alvo")
 
     if pos != 0:
-        close(bars.index[-1], bars["close"].iloc[-1], "fim dos dados")
+        close(index[-1], closes[-1], "fim dos dados")
 
     equity = pd.Series([tr.pnl for tr in trades], index=[tr.exit_time for tr in trades]).cumsum()
     return BacktestResult(trades=trades, equity=equity)

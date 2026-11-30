@@ -1,4 +1,4 @@
-"""Linha de comando: `stocker run`, `stocker backtest`, `stocker export` e `stocker check`."""
+"""Linha de comando: `stocker run`, `backtest`, `optimize`, `export` e `check`."""
 
 from __future__ import annotations
 
@@ -65,6 +65,117 @@ def cmd_backtest(args) -> int:
         ),
     )
     print(result.summary())
+    return 0
+
+
+def _fmt_params(spec: dict | None, keys) -> str:
+    if spec is None:
+        return "(fica de fora)"
+    return ", ".join(f"{k}={spec[k]}" for k in keys if k in spec)
+
+
+def _fmt_row(label: str, m: dict) -> str:
+    pf = "∞" if m["profit_factor"] == float("inf") else f"{m['profit_factor']:.2f}"
+    return (f"| {label} | {m['trades']} | R$ {m['pnl']:,.2f} | {m['win_rate']:.0%} | {pf} "
+            f"| R$ {m['max_dd']:,.2f} | {m['sharpe']:.2f} |")
+
+
+def cmd_optimize(args) -> int:
+    from . import optimize as opt
+
+    config = load_config(args.config)
+    inst = next((i for i in config.instruments if i.symbol == args.symbol), None)
+    if inst is None:
+        print(f"ativo {args.symbol} não está no config", file=sys.stderr)
+        return 2
+    if not inst.day_trade:
+        print("a otimização walk-forward só vale para ativos com day_trade: true",
+              file=sys.stderr)
+        return 2
+    if args.strategy not in opt.DEFAULT_GRIDS:
+        print(f"sem grade para {args.strategy}; disponíveis: {sorted(opt.DEFAULT_GRIDS)}",
+              file=sys.stderr)
+        return 2
+
+    bars = pd.read_csv(args.csv, parse_dates=["time"], index_col="time")
+    if args.timeframe:
+        bars = opt.resample_bars(bars, args.timeframe)
+    timeframe = (args.timeframe or inst.timeframe).upper()
+    bt_kwargs = dict(
+        volume=inst.volume, point_value=inst.point_value, stop_distance=inst.stop_distance,
+        take_distance=inst.take_distance, cost_per_side=args.cost,
+        allow_short=inst.allow_short, entry_start=config.session.start,
+        entry_end=config.session.stop_new_entries, flatten_at=config.session.flatten_at,
+    )
+    grid = opt.DEFAULT_GRIDS[args.strategy]
+    specs = opt.param_grid(args.strategy, grid)
+    print(f"{args.strategy} em {args.symbol} {timeframe}: {len(specs)} combinações, "
+          f"{len(bars):,} barras...")
+    runs = opt.run_grid(bars, specs, bt_kwargs, jobs=args.jobs)
+
+    days = bars.index.normalize().unique()
+    windows = opt.make_windows(bars.index, args.train, args.test)
+    if not windows:
+        print("histórico curto demais para o treino pedido", file=sys.stderr)
+        return 1
+    wf = opt.walk_forward(runs, days, windows, min_trades=args.min_trades)
+
+    base_spec = (dict(inst.strategy) if inst.strategy.get("name") == args.strategy
+                 else {"name": args.strategy})
+    (_, base_trades), = opt.run_grid(bars, [base_spec], bt_kwargs, jobs=1)
+    base_oos = opt.fixed_params_oos(base_trades, days, windows)
+
+    keys = [k for k, v in grid.items() if len(v) > 1]
+    first, last = windows[0].test_start, windows[-1].test_end - pd.Timedelta(days=1)
+    header = "| | operações | resultado | acerto | fator de lucro | drawdown máx. | Sharpe |"
+    sep = "|---|---|---|---|---|---|---|"
+    lines = [
+        f"# Otimização walk-forward: `{args.strategy}` em {args.symbol} ({timeframe})",
+        "",
+        f"- Dados: `{args.csv}`, {bars.index[0]:%d/%m/%Y} a {bars.index[-1]:%d/%m/%Y} "
+        f"({len(bars):,} barras)",
+        f"- Custo: R$ {args.cost:.2f} por contrato por lado; volume {inst.volume:g}; stop de "
+        f"proteção {inst.stop_distance} pontos; sessão {config.session.start:%H:%M}–"
+        f"{config.session.stop_new_entries:%H:%M}, zeragem {config.session.flatten_at:%H:%M}",
+        f"- Grade: {len(runs)} combinações válidas de {len(specs)}; escolha pelo maior Sharpe "
+        f"no treino de {args.train} meses (mínimo {args.min_trades} operações), testada nos "
+        f"{args.test} meses seguintes",
+        "",
+        f"## Fora da amostra ({first:%d/%m/%Y} a {last:%d/%m/%Y})",
+        "",
+        header, sep,
+        _fmt_row("walk-forward", wf.oos_metrics),
+        _fmt_row("parâmetros fixos do config" if base_spec.get("name") == inst.strategy.get(
+            "name") else "parâmetros padrão da estratégia", base_oos),
+        "",
+        "## Janelas",
+        "",
+        "| teste | parâmetros escolhidos no treino | Sharpe treino | operações | resultado |",
+        "|---|---|---|---|---|",
+    ]
+    for c in wf.choices:
+        end = c.window.test_end - pd.Timedelta(days=1)
+        sharpe = f"{c.train['sharpe']:.2f}" if c.train else "-"
+        lines.append(f"| {c.window.test_start:%m/%Y}–{end:%m/%Y} | {_fmt_params(c.spec, keys)} "
+                     f"| {sharpe} | {c.test['trades']} | R$ {c.test['pnl']:,.2f} |")
+
+    full = [(s, opt.metrics(t, days)) for s, t in runs if len(t) >= args.min_trades]
+    full.sort(key=lambda x: x[1]["sharpe"], reverse=True)
+    lines += [
+        "",
+        f"## {args.top} melhores no histórico inteiro (dentro da amostra: otimista)",
+        "",
+        "| parâmetros | operações | resultado | acerto | fator de lucro | drawdown máx. | Sharpe |",
+        sep,
+    ]
+    lines += [_fmt_row(_fmt_params(s, keys), m) for s, m in full[: args.top]]
+    report = "\n".join(lines) + "\n"
+
+    print(report)
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(report, encoding="utf-8")
+        print(f"relatório gravado em {args.out}")
     return 0
 
 
@@ -139,6 +250,21 @@ def main(argv: list[str] | None = None) -> int:
     bt.add_argument("csv", help="CSV com colunas time,open,high,low,close,volume")
     bt.add_argument("--cost", type=float, default=0.0, help="custo por lado, em R$ por unidade")
     bt.set_defaults(func=cmd_backtest)
+
+    op = sub.add_parser("optimize", help="otimiza parâmetros com validação walk-forward")
+    op.add_argument("symbol", help="símbolo como está no config (ex.: WIN$AUTO)")
+    op.add_argument("csv", help="CSV com colunas time,open,high,low,close,volume")
+    op.add_argument("--strategy", required=True, help="estratégia a otimizar")
+    op.add_argument("--timeframe", help="agrupa as barras do CSV (ex.: M15 a partir de M5)")
+    op.add_argument("--cost", type=float, default=0.0, help="custo por lado, em R$ por unidade")
+    op.add_argument("--train", type=int, default=12, help="meses de treino (padrão 12)")
+    op.add_argument("--test", type=int, default=3, help="meses de teste (padrão 3)")
+    op.add_argument("--min-trades", type=int, default=30,
+                    help="operações mínimas no treino para uma combinação valer (padrão 30)")
+    op.add_argument("--top", type=int, default=10, help="linhas da tabela dentro da amostra")
+    op.add_argument("--jobs", type=int, help="processos em paralelo (padrão: todos os núcleos)")
+    op.add_argument("--out", help="grava o relatório em Markdown neste arquivo")
+    op.set_defaults(func=cmd_optimize)
 
     ex = sub.add_parser("export", help="baixa barras fechadas do MT5 para um CSV de backtest")
     ex.add_argument("symbol", help="ativo no MT5 (ex.: WIN$, PETR4); WIN$AUTO vira o "

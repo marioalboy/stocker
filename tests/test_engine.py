@@ -102,3 +102,21 @@ def test_short_disabled_for_stocks():
     eng, _ = engine(cfg, broker)
     eng.step()
     assert broker.orders == []
+
+
+def test_swing_instrument_is_not_flattened_at_close():
+    cfg = config(instruments=[{
+        "symbol": "PETR4", "timeframe": "D1", "volume": 100, "max_volume": 100,
+        "allow_short": False, "day_trade": False,
+        "strategy": {"name": "ma_cross", "fast": 2, "slow": 4},
+    }])
+    broker = FakeBroker({"PETR4": make_bars(UP)})
+    eng, clock = engine(cfg, broker)
+    eng.step()
+    assert broker.positions["PETR4"] == 100
+    clock["now"] = clock["now"].replace(hour=17, minute=46)
+    eng.step()
+    assert broker.positions["PETR4"] == 100  # dorme posicionado
+    broker.equity -= 600
+    eng.step()
+    assert broker.positions["PETR4"] == 0  # a perda diária zera tudo, inclusive swing

@@ -128,13 +128,17 @@ class Engine:
             self.risk.start_day(now.date(), account.equity)
         self.risk.update_equity(account.equity)
 
-        if self.risk.must_flatten(now):
-            self.flatten_all("zeragem")
+        if self.risk.halted:
+            self.flatten_all("parada do dia")
             return
 
+        flatten_time = self.risk.is_flatten_time(now)
         for slot in self.slots:
             try:
-                self._step_slot(slot, now)
+                if flatten_time and slot.cfg.day_trade:
+                    self._move_to(slot, 0.0, "zeragem")
+                else:
+                    self._step_slot(slot, now)
             except LiveTradingBlocked:
                 raise
             except BrokerError as exc:

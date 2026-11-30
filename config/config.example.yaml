@@ -11,7 +11,7 @@ allow_live: false
 dry_run: true
 
 mt5:
-  terminal_path: null   # ex.: C:\Program Files\Rico - MetaTrader 5\terminal64.exe
+  terminal_path: null   # ex.: C:\Program Files\Clear MetaTrader 5\terminal64.exe
   login: null           # número da conta demo
   server: null          # ex.: nome do servidor demo mostrado no MT5
   magic: 260001         # identifica as ordens deste robô
@@ -28,28 +28,59 @@ risk:
   max_trades_per_day: 10    # ordens de entrada/virada por dia, somando ativos
 
 instruments:
+  # Estratégias disponíveis (detalhes e parâmetros no README):
+  #   opening_range   rompimento da faixa de abertura (WIN, M5)
+  #   bollinger_vwap  volta à média com Bollinger e VWAP (WIN, M5)
+  #   adx_trend       tendência com ADX e stop móvel por ATR (WIN e ações, M15)
+  #   rsi2            IFR(2) comprando quedas (ações, D1, com day_trade: false)
+  #   ma_cross        exemplo didático
+  # Nenhuma delas está validada: rode o backtest antes de usar.
+
   - symbol: WIN$AUTO        # resolve o contrato vigente (ex.: WINZ26)
     timeframe: M5
     volume: 1
     max_volume: 2
     point_value: 0.20       # R$ por ponto por contrato
-    stop_distance: 300      # em pontos (unidades de preço)
-    take_distance: 600
+    stop_distance: 600      # stop de proteção na corretora, em pontos (a saída
+    take_distance: null     #   normal vem da própria estratégia)
     allow_short: true
+    day_trade: true         # zera no horário de zeragem
     strategy:
-      name: ma_cross
-      fast: 9
-      slow: 21
+      name: opening_range
+      session_open: "09:00"
+      range_minutes: 15
+      entry_until: "11:00"
+      stop: opposite        # opposite | mid
+      target_mult: 2.0      # alvo = 2x a largura da faixa (null = sem alvo)
+      max_range: 800        # ignora dias com faixa maior que isso (pontos)
+
+  # - symbol: WIN$AUTO
+  #   timeframe: M5
+  #   point_value: 0.20
+  #   stop_distance: 600
+  #   strategy: {name: bollinger_vwap, period: 20, width: 2.0, exit_at: mid,
+  #              stop_atr: 2.0, max_bars: 24, skip_first_bars: 3, entry_until: "16:30"}
+
+  # - symbol: WIN$AUTO
+  #   timeframe: M15
+  #   point_value: 0.20
+  #   stop_distance: 800
+  #   strategy: {name: adx_trend, adx_period: 14, adx_min: 25, atr_mult: 3.0,
+  #              intraday: true}
 
   - symbol: PETR4
-    timeframe: M15
+    timeframe: D1
     volume: 100             # lote padrão; mercado fracionário usa PETR4F
-    max_volume: 200
+    max_volume: 100
     point_value: 1.0
-    stop_distance: 0.50     # R$ por ação
-    take_distance: 1.00
+    stop_distance: null
+    take_distance: null
     allow_short: false      # venda a descoberto exige aluguel na corretora
+    day_trade: false        # carrega a posição de um dia para o outro
     strategy:
-      name: ma_cross
-      fast: 9
-      slow: 21
+      name: rsi2
+      period: 2
+      entry_level: 10
+      exit_highs: 2         # sai no fechamento acima da máxima dos 2 dias anteriores
+      trend_period: 200     # só compra acima da média de 200 dias (0 = sem filtro)
+      max_bars: 7           # saída por tempo

@@ -52,6 +52,8 @@ class InstrumentConfig:
     stop_distance: float | None = None
     take_distance: float | None = None
     allow_short: bool = True
+    # True: zera no horário de zeragem. False: pode dormir posicionado (swing).
+    day_trade: bool = True
     strategy: dict[str, Any] = field(default_factory=lambda: {"name": "ma_cross"})
 
 

@@ -52,6 +52,15 @@ def cmd_backtest(args) -> int:
         take_distance=inst.take_distance,
         cost_per_side=args.cost,
         allow_short=inst.allow_short,
+        **(
+            dict(
+                entry_start=config.session.start,
+                entry_end=config.session.stop_new_entries,
+                flatten_at=config.session.flatten_at,
+            )
+            if inst.day_trade
+            else {}
+        ),
     )
     print(result.summary())
     return 0

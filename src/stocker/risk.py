@@ -41,8 +41,9 @@ class RiskManager:
     def halted(self) -> bool:
         return self.halted_reason is not None
 
-    def must_flatten(self, now: datetime) -> bool:
-        return self.halted or now.time() >= self.session.flatten_at
+    def is_flatten_time(self, now: datetime) -> bool:
+        """Hora de zerar as posições de day trade."""
+        return now.time() >= self.session.flatten_at
 
     def entry_block_reason(self, now: datetime) -> str | None:
         """Motivo para não abrir/aumentar posição agora, ou None se pode."""

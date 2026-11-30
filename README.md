@@ -1,29 +1,48 @@
 # Stocker
 
-Robô de operações automatizadas na B3 via **MetaTrader 5**, pensado para conta na Rico.
+Robô de operações automatizadas na B3 via **MetaTrader 5**, pensado para conta na Clear.
 Opera mini-índice (WIN) e ações à vista.
 
-> ⚠️ Operar com robô envolve risco real de perda. A estratégia incluída (`ma_cross`)
-> é só um **exemplo para testar a infraestrutura**, não uma estratégia validada.
+> ⚠️ Operar com robô envolve risco real de perda. As estratégias incluídas são
+> **candidatas ainda não validadas**: rode backtests antes de usar qualquer uma.
 > O robô vem **travado para conta demo**.
 
 ## Como funciona
 
 ```
-MT5 (terminal da Rico) ⇄ broker/mt5.py ⇄ engine.py ⇄ strategy/  (sinal)
+MT5 (terminal da Clear) ⇄ broker/mt5.py ⇄ engine.py ⇄ strategy/  (sinal)
                                              └──── risk.py     (limites)
 ```
 
 - **Estratégia** (`src/stocker/strategy/`): olha as barras fechadas e devolve a posição
   desejada (+1 comprado, -1 vendido, 0 zerado).
-- **Risco** (`risk.py`): janela de horário para entradas, zeragem no fim do dia, perda
-  máxima diária e número máximo de operações por dia. Vale acima da estratégia.
+- **Risco** (`risk.py`): janela de horário para entradas, zeragem no fim do dia (só dos
+  ativos com `day_trade: true`), perda máxima diária e número máximo de operações por
+  dia. Vale acima da estratégia.
 - **Motor** (`engine.py`): a cada barra nova, compara a posição desejada com a atual e
   envia a ordem a mercado com stop e alvo.
 - **Backtest** (`backtest.py`): executa o sinal na abertura da barra seguinte, checa
-  stop/alvo pela máxima/mínima (stop primeiro) e desconta custos.
+  stop/alvo pela máxima/mínima (stop primeiro), desconta custos e, nos ativos de day
+  trade, aplica a mesma janela de entradas e a mesma zeragem do robô ao vivo.
 - **Contratos** (`contracts.py`): `WIN$AUTO` vira o contrato vigente (ex.: `WINZ26`),
   com rolagem 2 dias antes do vencimento.
+
+## Estratégias
+
+Todas decidem no fechamento da barra; as saídas (stop móvel, volta à média, alvo) fazem
+parte do sinal. O `stop_distance` do config é um stop de proteção extra, enviado com a
+ordem para a corretora.
+
+| Nome | Ideia | Para | Principais parâmetros |
+|---|---|---|---|
+| `opening_range` | Rompimento da faixa dos primeiros minutos; uma entrada por dia, stop no lado oposto (ou no meio) da faixa, alvo opcional em múltiplos da faixa | WIN, M5 | `range_minutes`, `entry_until`, `stop`, `target_mult`, `max_range` |
+| `bollinger_vwap` | Compra abaixo da banda inferior **e** da VWAP do dia (venda no espelho); sai na média, no stop por ATR ou por tempo | WIN, M5 | `period`, `width`, `use_vwap`, `exit_at`, `stop_atr`, `max_bars`, `skip_first_bars` |
+| `adx_trend` | Com ADX acima do mínimo, entra no cruzamento dos DIs; stop móvel por ATR que nunca recua; sinal contrário vira a mão | WIN e ações, M15 | `adx_period`, `adx_min`, `atr_mult`, `intraday` |
+| `rsi2` | IFR(2) abaixo do nível com preço acima da média de 200; sai acima da máxima dos 2 dias anteriores ou por tempo. Só compra | Ações, D1, `day_trade: false` | `entry_level`, `exit_highs`, `trend_period`, `max_bars` |
+| `ma_cross` | Exemplo didático de cruzamento de médias | — | `fast`, `slow` |
+
+Os indicadores (médias, ATR, ADX, IFR, Bollinger, VWAP do dia) ficam em `indicators.py`
+e usam a suavização de Wilder, como o MT5.
 
 ## Travas de segurança
 
@@ -38,7 +57,8 @@ MT5 (terminal da Rico) ⇄ broker/mt5.py ⇄ engine.py ⇄ strategy/  (sinal)
 A biblioteca `MetaTrader5` só funciona com o **Python do Windows**, na mesma máquina
 do terminal. O Python do WSL serve para desenvolver e rodar os testes, não para operar.
 
-1. Instale o **MetaTrader 5 da Rico** e abra uma **conta demo** pelo próprio terminal.
+1. Instale o **MetaTrader 5 da Clear** e abra uma **conta demo** (na Clear, a demo
+   custa R$ 9,90/mês; ver `docs/custos_clear.md`).
 2. No MT5: *Ferramentas → Opções → Expert Advisors*, marque "Permitir negociação
    algorítmica" e ligue o botão **Algo Trading** na barra.
 3. Instale o Python para Windows em [python.org](https://www.python.org/downloads/windows/)
@@ -61,8 +81,12 @@ Para enviar ordens na **demo**, coloque `dry_run: false` no `config/config.yaml`
 Backtest a partir de um CSV (`time,open,high,low,close,volume`):
 
 ```bash
-stocker backtest PETR4 dados/petr4_m15.csv --cost 0.01
+stocker backtest WIN$AUTO dados/win_m5.csv --cost 1.5   # R$ por contrato por lado
+stocker backtest PETR4 dados/petr4_d1.csv --cost 0.01
 ```
+
+O primeiro argumento é o `symbol` como está no config (é de lá que vêm a estratégia e
+os parâmetros). Na Clear não há corretagem: o custo é emolumento da B3 + slippage.
 
 ## Desenvolvimento (WSL/Linux)
 
@@ -71,12 +95,17 @@ uv venv .venv && uv pip install --python .venv/bin/python -e '.[dev]'
 .venv/bin/pytest
 ```
 
-Para criar uma estratégia, herde de `Strategy`, implemente `target_position` e registre
-em `strategy/__init__.py` (`REGISTRY`).
+Para criar uma estratégia, herde de `Strategy`, implemente `target_series` (posição
+desejada em cada barra) e `target_position` (a da última barra), defina `warmup` e
+registre em `strategy/__init__.py` (`REGISTRY`).
 
 ## Limitações conhecidas
 
 - Vencimentos do WIN deslocados por feriado não são tratados.
-- O backtest não simula slippage além do custo fixo nem leilão de abertura.
+- O backtest não simula slippage além do custo fixo nem leilão de abertura, e não aplica
+  a perda máxima diária nem o limite de operações por dia.
+- As estratégias com estado (stop móvel, uma entrada por dia) recalculam o estado a
+  partir das barras que o robô busca (3x o `warmup`). Nas de day trade isso cobre o
+  pregão; numa posição de swing muito longa o estado ao vivo pode diferir do backtest.
 - Assume conta **netting** (padrão da B3); conta hedging é recusada.
 - O horário das barras é o do servidor do MT5.

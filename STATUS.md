@@ -25,11 +25,9 @@
 ## Próximos passos
 (A lista abaixo foi escrita para o caminho A; os itens 3 e 4, de Profit/NTSL, deixam de
 valer, e os dados históricos passam a vir do próprio MT5.)
-1. Implementar as estratégias candidatas:
-   - rompimento da faixa de abertura (WIN, 5 min);
-   - volta à média com Bollinger/VWAP (WIN, 5 min);
-   - tendência com ADX e stop por ATR (WIN e ações, 15 min);
-   - IFR(2) com compra em quedas (ações, diário; precisa permitir posição de um dia para o outro).
+1. ~~Implementar as estratégias candidatas~~ (feito em 30/11/2026: `opening_range`,
+   `bollinger_vwap`, `adx_trend`, `rsi2`; backtest com zeragem e janela de entradas;
+   opção `day_trade: false` para o IFR(2) dormir posicionado).
 2. Otimização de parâmetros com validação fora da amostra e tabela comparativa.
 3. Ler o CSV no formato exportado pelo Profit.
 4. Gerar o código NTSL da estratégia escolhida e conferir o backtest do Profit contra o do Python.

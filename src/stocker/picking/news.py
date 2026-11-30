@@ -33,8 +33,9 @@ MAX_ITEMS_PER_STOCK = 40
 @dataclass(frozen=True)
 class Stock:
     ticker: str
-    name: str  # nome usado na busca de notícias e no pedido ao Claude
+    name: str  # nome usado no pedido ao Claude (e na busca, se não for ticker_only)
     cvm_code: int | None = None
+    ticker_only: bool = False  # nome ambíguo ("Vale", "Rumo"): busca só pelo ticker
 
 
 @dataclass(frozen=True)
@@ -60,7 +61,8 @@ def http_get(url: str, timeout: float = 20.0) -> bytes:
 # -- Google Notícias ------------------------------------------------------------------
 
 def google_news_url(stock: Stock) -> str:
-    query = f'"{stock.ticker}" OR "{stock.name}" when:4d'
+    terms = f'"{stock.ticker}"' if stock.ticker_only else f'"{stock.ticker}" OR "{stock.name}"'
+    query = f"{terms} when:4d"
     return ("https://news.google.com/rss/search?"
             + urllib.parse.urlencode({"q": query, "hl": "pt-BR", "gl": "BR", "ceid": "BR:pt-419"}))
 

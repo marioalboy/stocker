@@ -373,14 +373,18 @@ def cmd_news(args) -> int:
     from zoneinfo import ZoneInfo
 
     from .picking.classify import NewsClassifier
+    from .picking.config import resolve_stocks
     from .picking.news import collect_news, previous_session_close
 
     config, pick = _load_picking(args.config)
-    stocks = [s for s in pick.stocks if not args.ticker or s.ticker in args.ticker]
-    if not stocks:
-        print("nenhuma ação do universo com esses tickers", file=sys.stderr)
-        return 2
     today = datetime.now(ZoneInfo(config.session.timezone)).date()
+    universe = resolve_stocks(pick, today)
+    wanted = {t.upper() for t in args.ticker}
+    stocks = [s for s in universe if not wanted or s.ticker in wanted]
+    if not stocks:
+        print(f"nenhuma ação do universo com esses tickers; universo: "
+              f"{' '.join(s.ticker for s in universe)}", file=sys.stderr)
+        return 2
     since = previous_session_close(today)
     print(f"notícias desde {since:%d/%m %H:%M} de {len(stocks)} ações...")
     news, errors = collect_news(stocks, since)

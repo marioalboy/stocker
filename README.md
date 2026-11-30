@@ -144,18 +144,22 @@ os parâmetros). Na Clear não há corretagem: o custo é emolumento da B3 + sli
 
 ### Stock picking por notícias (`stocker picking`)
 
-Day trade de 15 ações líquidas, só compra, avaliado direto na demo (sem backtest: não há
+Day trade de ações do Ibovespa, só compra, avaliado direto na demo (sem backtest: não há
 como reproduzir as notícias do passado). As regras são fixas e estão em
 `src/stocker/picking/rules.py`:
 
+0. Universo: a carteira do dia do Ibovespa, lida do site da B3 (uma ação por empresa:
+   PETR4 e não PETR3, a de maior peso). Se a B3 falhar, usa a última carteira salva.
 1. Às 09:40, busca as notícias de cada ação desde o fechamento anterior (Google Notícias
    e fatos relevantes / comunicados da CVM) e o Claude classifica cada uma em positiva,
    negativa ou neutra, com relevância alta, media ou baixa.
 2. Faixa de abertura: 10:00–10:15. Sinal: primeira barra M5 que fecha acima da máxima da
    faixa e acima do fechamento anterior, até 12:00.
 3. Compra só com notícia positiva de relevância media ou alta; stop na mínima da faixa
-   (máx. 3% do preço); até 2 posições de até R$ 5 mil (lotes de 100); zera às 16:30;
-   para no dia se perder R$ 300.
+   (máx. 3% do preço); cada compra em lotes de 100 até R$ 5 mil (se 1 lote passa disso,
+   compra 1 lote: o MT5 da Clear não tem o fracionário); quantas posições couberem, com
+   as abertas somando no máximo R$ 10 mil (a que sai no stop libera o capital); zera às
+   16:30; para no dia se perder R$ 300.
 4. Os sinais sem notícia boa são só registrados, com o resultado simulado, para comparar
    no fim do teste se a notícia ajuda.
 

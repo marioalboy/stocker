@@ -1,5 +1,6 @@
 """Regras fixas do stock picking (definidas antes do teste na demo; não otimizar no meio).
 
+0. Universo: ações da carteira do dia do Ibovespa, uma por empresa.
 1. Antes da abertura, o Claude classifica as notícias de cada ação (positiva / negativa /
    neutra, relevância alta / media / baixa).
 2. Faixa de abertura: máxima e mínima dos primeiros 15 minutos (10:00-10:15, 3 barras M5).
@@ -9,8 +10,10 @@
    registrados, com o resultado simulado, para comparar no fim do teste.
 5. Stop na mínima da faixa (ordem stop no servidor). Sem alvo. Não compra se o stop ficar
    a mais de 3% do preço.
-6. No máximo 2 posições ao mesmo tempo e uma operação por ação no dia; lotes de 100 até
-   R$ 5 mil por posição (sem alavancagem). Zera tudo às 16:30.
+6. Uma operação por ação no dia. Cada compra em lotes de 100 até R$ 5 mil; se um lote
+   passa de R$ 5 mil, compra 1 lote (o MT5 da Clear não tem o fracionário). Quantas
+   posições couberem, mas as abertas somadas nunca passam de R$ 10 mil (sem
+   alavancagem): a última compra pode sair menor, com o que sobra. Zera tudo às 16:30.
 7. Parada do dia se a perda passar de R$ 300.
 """
 
@@ -60,6 +63,15 @@ def lot_quantity(price: float, budget: float, lot: float) -> int:
     if price <= 0 or lot <= 0:
         return 0
     return int(budget // (price * lot) * lot)
+
+
+def position_size(price: float, lot: float, budget: float, available: float) -> int:
+    """Lotes até o orçamento da posição, sem passar do que sobra do total. Se nem um lote
+    cabe no orçamento (ação cara), 1 lote, desde que caiba no que sobra."""
+    qty = lot_quantity(price, min(budget, available), lot)
+    if qty == 0 and price * lot <= available:
+        qty = int(lot)
+    return qty
 
 
 def news_allows(sentiment: str, relevance: str, min_relevance: str) -> bool:

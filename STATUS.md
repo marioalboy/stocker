@@ -194,11 +194,20 @@ do dia. Sem backtest (as notícias do passado não são reproduzíveis); avalia�
   fechamento anterior (Google Notícias + fatos relevantes/comunicados da CVM) às 09:40,
   classificadas pelo Claude (`claude-opus-5-5`); faixa 10:00–10:15; compra no fechamento
   M5 acima da máxima da faixa e do fechamento anterior, até 12:00, só com notícia
-  positiva de relevância media/alta; stop na mínima da faixa (até 3%); 2 posições de até
-  R$ 5 mil em lotes de 100; zera 16:30; parada do dia em R$ 300.
-- Universo: PETR4 ITUB4 BBAS3 BBDC4 B3SA3 SBSP3 EQTL3 ABEV3 MGLU3 RENT3 VBBR3 ITSA4
-  GGBR4 UGPA3 BBSE3 (as mais líquidas abaixo de ~R$ 50; VALE3, BPAC11, PRIO3 e SUZB3
-  ficam de fora porque um lote de 100 passa de R$ 5 mil).
+  positiva de relevância media/alta; stop na mínima da faixa (até 3%); zera 16:30;
+  parada do dia em R$ 300.
+- Regras adicionais do usuário (30/11): só ações do Ibovespa; mais de 2 posições,
+  desde que as abertas somem no máximo R$ 10 mil (`max_total`); cada compra até R$ 5 mil
+  em lotes de 100. O usuário queria fracionário para as ações em que 1 lote passa de
+  R$ 5 mil, mas o MT5 da Clear não tem o mercado fracionário de ações (não existem
+  VALE3F, PETR4F...; só BOVA11F e FIND11F); decisão: comprar 1 lote se couber no total.
+- Universo: carteira do dia do Ibovespa via site da B3 (76 ações em 30/11; 74 depois de
+  deixar uma por empresa: saem PETR3 e BBDC3). Todas existem no MT5 da Clear e têm
+  código CVM (cadastro da B3, em `diario/cache`). Nomes ambíguos (Vale, B3, Rumo, TIM,
+  Porto Seguro...) são buscados só pelo ticker no Google Notícias.
+- Custo da API: com 74 ações, até ~74 chamadas por dia ao Claude (só as que têm
+  notícia); estimativa grosseira de US$ 2 a 5 por dia. `effort: low` ou outro modelo
+  reduzem.
 - Diário em `diario/`: cada rompimento é registrado, comprado ou não, com resultado real e
   simulado. A comparação "notícia positiva x sem notícia" sai dos mesmos dias.
 - Teste em dry-run com as barras reais de 30/11 (notícias forçadas a neutra): 9 das 15

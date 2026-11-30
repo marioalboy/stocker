@@ -3,7 +3,7 @@ allow_live e dry_run são os mesmos do robô do WIN."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import time
 from pathlib import Path
 from typing import Any
@@ -14,16 +14,15 @@ from ..config import Config, MT5Config, SessionConfig, _parse_time
 from .classify import DEFAULT_MODEL, RELEVANCES
 from .news import Stock
 
-# Ações líquidas com preço abaixo de ~R$ 50 (um lote de 100 cabe em R$ 5 mil), com o
-# código da empresa na CVM para buscar fatos relevantes.
-DEFAULT_STOCKS = (
+# Usadas só se a carteira do Ibovespa não puder ser obtida da B3 nem houver cópia salva.
+FALLBACK_STOCKS = (
     Stock("PETR4", "Petrobras", 9512),
     Stock("ITUB4", "Itaú Unibanco", 19348),
     Stock("BBAS3", "Banco do Brasil", 1023),
     Stock("BBDC4", "Bradesco", 906),
-    Stock("B3SA3", "B3", 21610),
+    Stock("B3SA3", "B3", 21610, ticker_only=True),
     Stock("SBSP3", "Sabesp", 14443),
-    Stock("EQTL3", "Equatorial", 20010),
+    Stock("EQTL3", "Equatorial Energia", 20010),
     Stock("ABEV3", "Ambev", 23264),
     Stock("MGLU3", "Magazine Luiza", 22470),
     Stock("RENT3", "Localiza", 19739),
@@ -37,15 +36,19 @@ DEFAULT_STOCKS = (
 
 @dataclass(frozen=True)
 class PickingConfig:
-    stocks: tuple[Stock, ...] = DEFAULT_STOCKS
+    # None: carteira do dia do Ibovespa (B3). Uma lista aqui substitui o índice.
+    stocks: tuple[Stock, ...] | None = None
     timeframe: str = "M5"
     news_time: time = time(9, 40)  # busca e classifica as notícias a partir deste horário
     open_time: time = time(10, 0)
     range_minutes: int = 15
     entry_end: time = time(12, 0)
     flatten_at: time = time(16, 30)
-    max_positions: int = 2
+    # Tamanho de cada compra: até budget_per_position, em lotes de 100. Se um lote passa
+    # disso, compra 1 lote mesmo assim, desde que caiba no total. As posições abertas
+    # somadas (preço de entrada x quantidade) nunca passam de max_total.
     budget_per_position: float = 5000.0
+    max_total: float = 10000.0
     max_stop_pct: float = 0.03
     min_relevance: str = "media"
     max_daily_loss: float = 300.0
@@ -60,8 +63,8 @@ class PickingConfig:
                 and self.open_time < self.entry_end < self.flatten_at):
             raise ValueError("stock_picking: é preciso news_time < entry_end e "
                              "open_time < entry_end < flatten_at")
-        if self.max_positions < 1 or self.budget_per_position <= 0:
-            raise ValueError("stock_picking: max_positions e budget_per_position precisam ser > 0")
+        if self.budget_per_position <= 0 or self.max_total < self.budget_per_position:
+            raise ValueError("stock_picking: é preciso 0 < budget_per_position <= max_total")
 
 
 def parse_picking(raw: dict[str, Any]) -> tuple[Config, PickingConfig]:
@@ -70,8 +73,10 @@ def parse_picking(raw: dict[str, Any]) -> tuple[Config, PickingConfig]:
     for key in ("news_time", "open_time", "entry_end", "flatten_at"):
         if key in section:
             section[key] = _parse_time(section[key], key)
-    if "stocks" in section:
+    if section.get("stocks"):
         section["stocks"] = tuple(Stock(**s) for s in section["stocks"])
+    else:
+        section.pop("stocks", None)
     session_raw = raw.get("session") or {}
     base = Config(
         allow_live=bool(raw.get("allow_live", False)),
@@ -85,3 +90,20 @@ def parse_picking(raw: dict[str, Any]) -> tuple[Config, PickingConfig]:
 def load_picking(path: str | Path) -> tuple[Config, PickingConfig]:
     with open(path, encoding="utf-8") as fh:
         return parse_picking(yaml.safe_load(fh))
+
+
+def resolve_stocks(pick: PickingConfig, day, fetch=None) -> list[Stock]:
+    """Lista do config; senão, a carteira do Ibovespa; senão, a lista de reserva."""
+    import logging
+
+    from .universe import ibovespa_stocks
+
+    if pick.stocks:
+        return list(pick.stocks)
+    try:
+        kw = {"fetch": fetch} if fetch else {}
+        return ibovespa_stocks(day, Path(pick.journal_dir) / "cache", **kw)
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            "carteira do Ibovespa indisponível (%s); usando a lista de reserva", exc)
+        return list(FALLBACK_STOCKS)

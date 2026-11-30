@@ -14,11 +14,11 @@ import pandas as pd
 from ..broker import Broker, BrokerError, LiveTradingBlocked, Side, SymbolSpec
 from ..config import Config
 from .classify import UNKNOWN, NewsClassifier, Verdict
-from .config import PickingConfig
+from .config import PickingConfig, resolve_stocks
 from .journal import Journal, parse_number
 from .journal import _fmt as fmt
 from .news import Stock, collect_news, previous_session_close
-from .rules import (RELEVANCE_RANK, is_breakout, lot_quantity, news_allows, opening_range,
+from .rules import (RELEVANCE_RANK, is_breakout, news_allows, opening_range, position_size,
                     simulate_trade)
 
 log = logging.getLogger(__name__)
@@ -31,12 +31,15 @@ class PickingEngine:
                  classifier: NewsClassifier | None = None,
                  news_fetcher: Callable = collect_news,
                  clock: Callable[[], datetime] | None = None,
-                 journal: Journal | None = None):
+                 journal: Journal | None = None,
+                 universe: Callable[[date], list[Stock]] | None = None):
         self.config = config
         self.pick = pick
         self.broker = broker
         self.classifier = classifier
         self.news_fetcher = news_fetcher
+        self.universe = universe or (lambda day: resolve_stocks(pick, day))
+        self._scan_bucket: pd.Timestamp | None = None
         tz = ZoneInfo(config.session.timezone)
         self.clock = clock or (lambda: datetime.now(tz))
         self.journal = journal or Journal(pick.journal_dir)
@@ -59,17 +62,21 @@ class PickingEngine:
             self.broker.shutdown()
             raise LiveTradingBlocked(
                 f"conta {account.login} é REAL; o robô está travado para conta demo")
-        for stock in self.pick.stocks:
+
+    def _load_universe(self, day: date) -> None:
+        self.stocks, self.specs = [], {}
+        for stock in self.universe(day):
             try:
                 self.specs[stock.ticker] = self.broker.symbol_spec(stock.ticker)
                 self.stocks.append(stock)
             except BrokerError as exc:
-                log.warning("%s fora do universo: %s", stock.ticker, exc)
-        log.info("stock picking com %d ações: %s", len(self.stocks),
+                log.warning("%s fora do universo (não está no MT5): %s", stock.ticker, exc)
+        log.info("universo de %s: %d ações: %s", day, len(self.stocks),
                  " ".join(s.ticker for s in self.stocks))
 
     def _new_day(self, day: date) -> None:
         self.day = day
+        self._load_universe(day)
         self.verdicts: dict[str, Verdict] = {}
         self.news_done = False
         self.signaled: set[str] = set()
@@ -111,6 +118,12 @@ class PickingEngine:
         if t < self.range_end:
             return
         self._check_loss()
+        # Varre as ações no primeiro minuto de cada barra de 5 minutos (tempo para a barra
+        # anterior chegar do servidor); no resto do minuto não há barra nova.
+        bucket = pd.Timestamp(now.replace(tzinfo=None)).floor("5min")
+        if bucket == self._scan_bucket and now.replace(tzinfo=None) - bucket > timedelta(minutes=1):
+            return
+        self._scan_bucket = bucket
         self._scan()
 
     def run(self, poll_seconds: float = 5.0) -> None:
@@ -157,7 +170,7 @@ class PickingEngine:
                 return Verdict(UNKNOWN, "baixa", "classificador indisponível")
             return classifier.classify(stock, news[stock.ticker], self.day)
 
-        with ThreadPoolExecutor(max_workers=5) as pool:
+        with ThreadPoolExecutor(max_workers=8) as pool:
             verdicts = dict(zip((s.ticker for s in self.stocks), pool.map(classify, self.stocks)))
         self.verdicts = verdicts
         for stock in self.stocks:
@@ -180,8 +193,10 @@ class PickingEngine:
 
     # -- risco e posições -------------------------------------------------------------
 
-    def _open_count(self) -> int:
-        return sum(1 for t in self.bought if t not in self.closed)
+    def _exposure(self) -> float:
+        """Valor das posições abertas, pelo preço de entrada."""
+        return sum(parse_number(r["qtd"]) * parse_number(r["preco_entrada"])
+                   for t, r in self.bought.items() if t not in self.closed)
 
     def _check_loss(self) -> None:
         if self.halted or self.dry_run:
@@ -279,7 +294,8 @@ class PickingEngine:
         ticker, v, spec = stock.ticker, self._verdict(stock.ticker), self.specs[stock.ticker]
         self.signaled.add(ticker)
         self.seq += 1
-        qty = lot_quantity(close, self.pick.budget_per_position, spec.volume_step)
+        available = self.pick.max_total - self._exposure()
+        qty = position_size(close, spec.volume_step, self.pick.budget_per_position, available)
         stop = spec.round_price(orr.low)
         row = dict(id=f"{self.day:%Y%m%d}-{self.seq:02d}", data=self.day.isoformat(),
                    hora=f"{bar_time:%H:%M}", ticker=ticker, noticia=v.sentiment,
@@ -292,14 +308,18 @@ class PickingEngine:
             reason = "sinal antigo (robô fora do ar no fechamento da barra)"
         elif self.halted:
             reason = self.halted
-        elif self._open_count() >= self.pick.max_positions:
-            reason = f"limite de {self.pick.max_positions} posições"
         elif (close - orr.low) / close > self.pick.max_stop_pct:
             reason = f"stop a {(close - orr.low) / close:.1%} do preço"
         elif qty < spec.volume_min:
-            reason = f"um lote passa de R$ {self.pick.budget_per_position:,.0f}"
+            reason = (f"limite total de R$ {self.pick.max_total:,.0f} (sobram R$ {available:,.0f}"
+                      f", 1 lote custa R$ {close * spec.volume_step:,.0f})")
         else:
             reason = None
+        if reason is not None:
+            # registro: quantidade de referência (sem outras posições abertas), para os
+            # resultados simulados serem comparáveis entre si
+            row["qtd"] = position_size(close, spec.volume_step, self.pick.budget_per_position,
+                                       self.pick.max_total)
         if reason is None:
             try:
                 if self.dry_run:

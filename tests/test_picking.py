@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import zipfile
@@ -10,13 +11,14 @@ import pytest
 
 from stocker.config import Config
 from stocker.picking.classify import NO_NEWS, UNKNOWN, NewsClassifier, Verdict, build_prompt
-from stocker.picking.config import PickingConfig, parse_picking
+from stocker.picking.config import FALLBACK_STOCKS, PickingConfig, parse_picking, resolve_stocks
 from stocker.picking.engine import PickingEngine
 from stocker.picking.journal import Journal
-from stocker.picking.news import (NewsItem, Stock, parse_cvm_ipe, parse_google_rss,
-                                  previous_session_close)
+from stocker.picking.news import (NewsItem, Stock, google_news_url, parse_cvm_ipe,
+                                  parse_google_rss, previous_session_close)
 from stocker.picking.rules import (OpeningRange, is_breakout, lot_quantity, news_allows,
-                                   opening_range, simulate_trade)
+                                   opening_range, position_size, simulate_trade)
+from stocker.picking.universe import ibovespa_stocks, parse_portfolio
 
 from fakes import FakeBroker
 
@@ -173,24 +175,89 @@ def test_simulate_trade_flattens():
     assert ex.reason == "zeragem" and ex.time == pd.Timestamp(f"{DAY} 16:30")
 
 
+def test_position_size_lots_expensive_stock_and_total_limit():
+    assert position_size(20.4, 100, 5000, 10000) == 200
+    assert position_size(20.4, 100, 5000, 3000) == 100  # o que sobra do total
+    assert position_size(20.4, 100, 5000, 1840) == 0  # nem um lote cabe no que sobra
+    assert position_size(57.0, 100, 5000, 10000) == 100  # lote > R$ 5 mil: 1 lote
+    assert position_size(57.0, 100, 5000, 5000) == 0  # ... só se couber no total
+    assert position_size(120.0, 100, 5000, 10000) == 0
+
+
 def test_config_defaults_and_overrides():
     base, pick = parse_picking({"dry_run": False, "stock_picking": {
         "entry_end": "11:30", "stocks": [{"ticker": "ABEV3", "name": "Ambev", "cvm_code": 23264}]}})
     assert not base.dry_run
-    assert pick.entry_end == time(11, 30) and pick.max_positions == 2
+    assert pick.entry_end == time(11, 30) and pick.max_total == 10000
     assert [s.ticker for s in pick.stocks] == ["ABEV3"]
+    assert parse_picking({})[1].stocks is None  # padrão: carteira do Ibovespa
     with pytest.raises(ValueError):
         PickingConfig(entry_end=time(9, 30))
+    with pytest.raises(ValueError):
+        PickingConfig(budget_per_position=6000, max_total=5000)
+
+
+# -- universo (Ibovespa) ------------------------------------------------------------
+
+PORTFOLIO = json.dumps({"results": [
+    {"cod": "PETR3", "asset": "PETROBRAS", "part": "3,100"},
+    {"cod": "PETR4", "asset": "PETROBRAS", "part": "7,900"},
+    {"cod": "VALE3", "asset": "VALE", "part": "10,500"},
+    {"cod": "XPTO3", "asset": "NOVA EMPRESA", "part": "0,200"},
+]}).encode()
+
+
+def _fake_b3(calls):
+    def fetch(url):
+        calls.append(url)
+        if "GetPortfolioDay" in url:
+            return PORTFOLIO
+        issuer = json.loads(base64.b64decode(url.rsplit("/", 1)[1]))["company"]
+        return json.dumps({"results": [
+            {"issuingCompany": "OUTRA", "codeCVM": "1"},
+            {"issuingCompany": issuer, "codeCVM": {"PETR": "9512", "VALE": "4170"}.get(issuer, "99")},
+        ]}).encode()
+    return fetch
+
+
+def test_parse_portfolio_keeps_one_class_per_company():
+    assert parse_portfolio(PORTFOLIO) == [("VALE3", "VALE", 10.5), ("PETR4", "PETROBRAS", 7.9),
+                                          ("XPTO3", "NOVA EMPRESA", 0.2)]
+
+
+def test_ibovespa_stocks_with_names_cvm_codes_and_cache(tmp_path):
+    calls = []
+    stocks = ibovespa_stocks(DAY, tmp_path, fetch=_fake_b3(calls))
+    assert [(s.ticker, s.cvm_code, s.ticker_only) for s in stocks] == [
+        ("VALE3", 4170, True), ("PETR4", 9512, False), ("XPTO3", 99, True)]
+    assert stocks[1].name == "Petrobras" and stocks[2].name == "Nova Empresa"
+    n = len(calls)
+    assert ibovespa_stocks(DAY, tmp_path, fetch=_fake_b3(calls)) == stocks  # cache do dia
+    assert len(calls) == n
+
+    def offline(url):
+        raise OSError("sem rede")
+    # outro dia, B3 fora do ar: usa a última carteira salva
+    assert ibovespa_stocks(DAY + timedelta(days=1), tmp_path, fetch=offline) == stocks
+    assert "%22VALE3%22" in google_news_url(stocks[0]) and "Vale" not in google_news_url(stocks[0])
+
+
+def test_resolve_stocks_falls_back_to_reserve_list(tmp_path):
+    def offline(url):
+        raise OSError("sem rede")
+    pick = PickingConfig(journal_dir=str(tmp_path))
+    assert resolve_stocks(pick, DAY, fetch=offline) == list(FALLBACK_STOCKS)
 
 
 # -- robô ---------------------------------------------------------------------------
 
-def _stock_day(breakout_at: int, prev_close=20.0):
-    """Faixa 20,0-20,1; rompe (20,4) na barra `breakout_at` (3 = 10:15) e sobe 0,01 por barra."""
-    prev = _bars(DAY - timedelta(days=1), [prev_close] * 4, start="16:40")
+def _stock_day(breakout_at: int, prev_close=20.0, scale=1.0):
+    """Faixa 20,0-20,1; rompe (20,4) na barra `breakout_at` (3 = 10:15) e sobe 0,01 por barra
+    (preços multiplicados por `scale`)."""
+    prev = _bars(DAY - timedelta(days=1), [prev_close * scale] * 4, start="16:40")
     closes = [20.0, 20.1, 20.0] + [20.05] * (breakout_at - 3)
     closes += [20.4 + 0.01 * i for i in range(84 - len(closes))]
-    return pd.concat([prev, _bars(DAY, closes, prev=prev_close)])
+    return pd.concat([prev, _bars(DAY, [c * scale for c in closes], prev=prev_close * scale)])
 
 
 class FakeClassifier:
@@ -203,12 +270,12 @@ class FakeClassifier:
 
 def _engine(tmp_path, broker, verdicts, dry_run=False, **pick_kw):
     stocks = tuple(Stock(t, t) for t in broker.bars)
-    pick = PickingConfig(stocks=stocks, journal_dir=str(tmp_path), **pick_kw)
+    pick = PickingConfig(journal_dir=str(tmp_path), **pick_kw)
     clock = {"now": datetime(2026, 12, 1, 9, 0, tzinfo=TZ)}
     eng = PickingEngine(Config(dry_run=dry_run), pick, broker,
                         classifier=FakeClassifier(verdicts),
                         news_fetcher=lambda stocks, since: ({s.ticker: [] for s in stocks}, []),
-                        clock=lambda: clock["now"])
+                        clock=lambda: clock["now"], universe=lambda day: list(stocks))
     return eng, clock
 
 
@@ -225,33 +292,58 @@ POS = Verdict("positiva", "alta", "boa notícia")
 NEU = Verdict("neutra", "baixa", "sem notícias")
 
 
-def test_full_day_buys_only_positive_news_within_limits(tmp_path):
-    broker = FakeBroker({"AAAA3": _stock_day(4), "BBBB3": _stock_day(3), "CCCC3": _stock_day(5)})
-    eng, clock = _engine(tmp_path, broker, {"AAAA3": POS, "BBBB3": NEU, "CCCC3": POS},
-                         max_positions=1)
+def test_full_day_buys_positive_news_up_to_total_limit(tmp_path):
+    broker = FakeBroker({"AAAA3": _stock_day(4), "BBBB3": _stock_day(3), "CCCC3": _stock_day(5),
+                         "DDDD3": _stock_day(6), "EEEE3": _stock_day(7)})
+    eng, clock = _engine(tmp_path, broker, {"AAAA3": POS, "BBBB3": NEU, "CCCC3": POS,
+                                            "DDDD3": POS, "EEEE3": POS})
     eng.setup()
     clock["now"] = clock["now"].replace(minute=0, second=10)
     _run_until(eng, broker, clock, time(16, 40))
 
-    assert [(o["symbol"], o["side"].value, o["volume"]) for o in broker.orders] == [
-        ("AAAA3", "buy", 200), ("AAAA3", "sell", 200)]
+    # A e C: 200 cada (R$ 4.080 cada); para D e E sobram R$ 1.840 e 1 lote custa ~R$ 2.040
+    buys = [(o["symbol"], o["volume"]) for o in broker.orders if o["side"].value == "buy"]
+    assert buys == [("AAAA3", 200), ("CCCC3", 200)]
     assert broker.orders[0]["sl"] == pytest.approx(19.95)
-    assert broker.positions["AAAA3"] == 0
+    assert all(v == 0 for v in broker.positions.values())
 
-    sig = pd.read_csv(tmp_path / "sinais.csv", sep=";", decimal=",", encoding="utf-8-sig")
-    assert dict(zip(sig["ticker"], sig["acao"])) == {
-        "BBBB3": "registro", "AAAA3": "compra", "CCCC3": "registro"}
-    assert sig.set_index("ticker").loc["CCCC3", "motivo"] == "limite de 1 posições"
-    assert sig.set_index("ticker").loc["BBBB3", "motivo"] == "notícia neutra/baixa"
+    sig = pd.read_csv(tmp_path / "sinais.csv", sep=";", decimal=",",
+                      encoding="utf-8-sig").set_index("ticker")
+    assert sig["acao"].to_dict() == {"BBBB3": "registro", "AAAA3": "compra", "CCCC3": "compra",
+                                     "DDDD3": "registro", "EEEE3": "registro"}
+    assert sig.loc["DDDD3", "motivo"].startswith("limite total de R$ 10,000")
+    assert sig.loc["BBBB3", "motivo"] == "notícia neutra/baixa"
+    assert sig.loc["DDDD3", "qtd"] == 200  # quantidade de referência para a simulação
 
     res = pd.read_csv(tmp_path / "resultados.csv", sep=";", decimal=",",
                       encoding="utf-8-sig").set_index("ticker")
-    assert len(res) == 3
+    assert len(res) == 5
     assert res.loc["AAAA3", "resultado_real"] > 0
     assert res.loc["BBBB3", "motivo_saida_sim"] == "zeragem"
     assert pd.isna(res.loc["BBBB3", "resultado_real"])  # só registrado
     news = pd.read_csv(tmp_path / "noticias.csv", sep=";", encoding="utf-8-sig")
-    assert set(news["ticker"]) == {"AAAA3", "BBBB3", "CCCC3"}
+    assert set(news["ticker"]) == {"AAAA3", "BBBB3", "CCCC3", "DDDD3", "EEEE3"}
+
+
+def test_expensive_stock_buys_one_lot_when_it_fits(tmp_path):
+    broker = FakeBroker({"VVVV3": _stock_day(4, scale=2.85)})  # ~R$ 58: 1 lote > R$ 5 mil
+    eng, clock = _engine(tmp_path, broker, {"VVVV3": POS})
+    eng.setup()
+    _run_until(eng, broker, clock, time(10, 40))
+    assert [(o["symbol"], o["volume"]) for o in broker.orders] == [("VVVV3", 100)]
+
+
+def test_capital_is_freed_after_stop(tmp_path):
+    a = _stock_day(4)
+    a.loc[a.index >= pd.Timestamp(f"{DAY} 10:30"), ["open", "high", "low", "close"]] = 19.0
+    broker = FakeBroker({"AAAA3": a, "CCCC3": _stock_day(5), "DDDD3": _stock_day(8)})
+    eng, clock = _engine(tmp_path, broker, {"AAAA3": POS, "CCCC3": POS, "DDDD3": POS},
+                         dry_run=True)
+    eng.setup()
+    _run_until(eng, broker, clock, time(11, 0))
+    sig = pd.read_csv(tmp_path / "sinais.csv", sep=";", decimal=",",
+                      encoding="utf-8-sig").set_index("ticker")
+    assert sig["acao"].to_dict() == {"AAAA3": "compra", "CCCC3": "compra", "DDDD3": "compra"}
 
 
 def test_restart_mid_day_does_not_repeat_signals(tmp_path):

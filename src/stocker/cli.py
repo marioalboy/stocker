@@ -365,7 +365,8 @@ def cmd_picking(args) -> int:
 
     config, pick = _load_picking(args.config)
     broker = MT5Broker(config.mt5, allow_live=config.live_unlocked)
-    PickingEngine(config, pick, broker).run(poll_seconds=args.poll)
+    PickingEngine(config, pick, broker).run(poll_seconds=args.poll,
+                                            exit_at_end_of_day=args.sair_no_fim)
     return 0
 
 
@@ -490,6 +491,9 @@ def main(argv: list[str] | None = None) -> int:
     pk = sub.add_parser("picking", help="robô de stock picking por notícias (day trade, "
                                          "só compra)")
     pk.add_argument("--poll", type=float, default=5.0, help="segundos entre ciclos")
+    pk.add_argument("--sair-no-fim", action="store_true",
+                    help="encerra depois da zeragem e do relatório do dia (ou às 18:00); "
+                         "para o agendador do Windows")
     pk.set_defaults(func=cmd_picking)
 
     nw = sub.add_parser("noticias", help="busca e classifica as notícias de hoje (sem ordens)")

@@ -330,6 +330,19 @@ def test_full_day_buys_positive_news_up_to_total_limit(tmp_path):
     assert set(bars["ticker"]) == set(cls["ticker"]) and len(bars) > 5 * 60
 
 
+def test_day_finished_only_after_flatten_and_report(tmp_path):
+    broker = FakeBroker({"AAAA3": _stock_day(4)})
+    eng, clock = _engine(tmp_path, broker, {"AAAA3": POS})
+    eng.setup()
+    clock["now"] = clock["now"].replace(minute=0, second=10)
+    _run_until(eng, broker, clock, time(16, 0))
+    assert not eng.day_finished()
+    _run_until(eng, broker, clock, time(16, 40))
+    assert eng.day_finished()
+    clock["now"] = clock["now"] + timedelta(days=1)  # outro dia: ainda não começou
+    assert not eng.day_finished()
+
+
 def test_expensive_stock_buys_one_lot_when_it_fits(tmp_path):
     broker = FakeBroker({"VVVV3": _stock_day(4, scale=2.85)})  # ~R$ 58: 1 lote > R$ 5 mil
     eng, clock = _engine(tmp_path, broker, {"VVVV3": POS})

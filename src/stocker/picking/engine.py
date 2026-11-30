@@ -22,6 +22,8 @@ from .rules import (RELEVANCE_RANK, is_breakout, news_allows, opening_range, pos
 
 log = logging.getLogger(__name__)
 
+HARD_STOP = datetime.strptime("18:00", "%H:%M").time()  # limite para encerrar sozinho
+
 BARS = 200  # o dia de hoje (~85 barras M5) e o fim do pregão anterior
 
 
@@ -126,10 +128,19 @@ class PickingEngine:
         self._scan_bucket = bucket
         self._scan()
 
-    def run(self, poll_seconds: float = 5.0) -> None:
+    def day_finished(self) -> bool:
+        """Zeragem e relatório do dia feitos (ou passou do horário limite de 18:00)."""
+        now = self.clock()
+        if self.day != now.date():
+            return False
+        return (self.flattened and self.reported) or now.time() >= HARD_STOP
+
+    def run(self, poll_seconds: float = 5.0, exit_at_end_of_day: bool = False) -> None:
         self.setup()
-        log.info("stock picking rodando (%s); Ctrl+C para parar",
-                 "dry-run" if self.dry_run else "enviando ordens")
+        log.info("stock picking rodando (%s); %s",
+                 "dry-run" if self.dry_run else "enviando ordens",
+                 "encerra depois do relatório do dia" if exit_at_end_of_day
+                 else "Ctrl+C para parar")
         try:
             while True:
                 try:
@@ -138,6 +149,9 @@ class PickingEngine:
                     raise
                 except BrokerError as exc:
                     log.error("%s", exc)
+                if exit_at_end_of_day and self.day_finished():
+                    log.info("fim do dia: encerrando")
+                    break
                 time_mod.sleep(poll_seconds)
         except KeyboardInterrupt:
             log.info("interrompido pelo usuário; posições abertas foram mantidas "

@@ -120,3 +120,42 @@ def test_swing_instrument_is_not_flattened_at_close():
     broker.equity -= 600
     eng.step()
     assert broker.positions["PETR4"] == 0  # a perda diária zera tudo, inclusive swing
+
+
+def test_logs_one_line_per_closed_bar(caplog):
+    broker = FakeBroker({"WINZ26": make_bars(UP)})
+    eng, _ = engine(config(), broker)
+    with caplog.at_level("INFO", logger="stocker.engine"):
+        eng.step()
+        eng.step()  # nenhuma barra nova: não repete a linha
+    lines = [r.getMessage() for r in caplog.records if " barra " in r.getMessage()]
+    assert len(lines) == 1
+    assert "WINZ26 barra 2026-11-27 10:35 fech. 120 | sinal +1 | posição 0 -> 1" in lines[0]
+
+    broker.cursor["WINZ26"] -= 1  # simula outra barra: o log volta a aparecer
+    eng.slots[0].last_bar = None
+    with caplog.at_level("INFO", logger="stocker.engine"):
+        eng.step()
+    assert sum(" barra " in r.getMessage() for r in caplog.records) == 2
+
+
+def test_bar_log_includes_indicators_and_survives_describe_errors(caplog):
+    bars = make_bars([100 + i * (1 if (i // 15) % 2 else -1) for i in range(200)])
+    cfg = config(instruments=[{
+        "symbol": "WINZ26", "timeframe": "M5", "volume": 1, "max_volume": 1,
+        "strategy": {"name": "adx_trend", "adx_period": 14, "adx_min": 25},
+    }])
+    eng, _ = engine(cfg, FakeBroker({"WINZ26": bars}))
+    with caplog.at_level("INFO", logger="stocker.engine"):
+        eng.step()
+    line = next(r.getMessage() for r in caplog.records if " barra " in r.getMessage())
+    assert "adx=" in line and "+di=" in line and "-di=" in line and "atr=" in line
+
+    def boom(_):
+        raise RuntimeError("falhou")
+    eng.slots[0].strategy.describe = boom
+    eng.slots[0].last_bar = None
+    caplog.clear()
+    with caplog.at_level("INFO", logger="stocker.engine"):
+        eng.step()  # não levanta
+    assert any(" barra " in r.getMessage() for r in caplog.records)

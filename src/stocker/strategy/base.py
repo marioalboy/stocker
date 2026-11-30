@@ -18,6 +18,11 @@ class Strategy(ABC):
     @abstractmethod
     def target_position(self, bars: pd.DataFrame) -> int: ...
 
+    def describe(self, bars: pd.DataFrame) -> dict[str, float]:
+        """Indicadores na última barra, para o log do robô (ex.: {"adx": 31.2}).
+        Servem para conferir o ao vivo contra o backtest; não influem no sinal."""
+        return {}
+
     def target_series(self, bars: pd.DataFrame) -> pd.Series:
         """Posição desejada ao fim de cada barra (usado no backtest).
 

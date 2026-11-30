@@ -76,5 +76,14 @@ class AdxTrend(Strategy):
             out[i] = pos
         return pd.Series(out, index=bars.index)
 
+    def describe(self, bars: pd.DataFrame) -> dict[str, float]:
+        a = ind.adx(bars, self.adx_period).iloc[-1]
+        return {
+            "adx": float(a["adx"]),
+            "+di": float(a["plus_di"]),
+            "-di": float(a["minus_di"]),
+            "atr": float(ind.atr(bars, self.atr_period).iloc[-1]),
+        }
+
     def target_position(self, bars: pd.DataFrame) -> int:
         return int(self.target_series(bars).iloc[-1]) if len(bars) else 0

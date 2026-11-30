@@ -163,6 +163,7 @@ class Engine:
         desired = target * slot.cfg.volume
         desired = max(-slot.cfg.max_volume, min(slot.cfg.max_volume, desired))
         current = self._position(slot.symbol)
+        self._log_bar(slot, bars, target, current, desired)
         if desired == current:
             return
 
@@ -184,6 +185,20 @@ class Engine:
         self._move_to(slot, desired, "sinal")
         if opening:
             self.risk.register_entry()
+
+    def _log_bar(self, slot: _Slot, bars: pd.DataFrame, target: int,
+                 current: float, desired: float) -> None:
+        """Uma linha por barra fechada: mostra que o robô está vivo e permite conferir
+        cada decisão contra o backtest."""
+        try:
+            values = slot.strategy.describe(bars)
+        except Exception as exc:  # o log nunca pode derrubar o robô
+            values = {}
+            log.debug("%s: describe falhou: %s", slot.symbol, exc)
+        indicators = " ".join(f"{k}={v:.1f}" for k, v in values.items())
+        log.info("%s barra %s fech. %s | sinal %+d | posição %g -> %g%s",
+                 slot.symbol, f"{bars.index[-1]:%Y-%m-%d %H:%M}", f"{bars['close'].iloc[-1]:g}",
+                 target, current, desired, f" | {indicators}" if indicators else "")
 
     def run(self, poll_seconds: float = 5.0) -> None:
         self.setup()

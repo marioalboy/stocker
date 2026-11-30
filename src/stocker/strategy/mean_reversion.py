@@ -83,5 +83,15 @@ class BollingerVwapReversion(Strategy):
             out[i] = pos
         return pd.Series(out, index=bars.index)
 
+    def describe(self, bars: pd.DataFrame) -> dict[str, float]:
+        b = ind.bollinger(bars["close"], self.period, self.width).iloc[-1]
+        return {
+            "inf": float(b["lower"]),
+            "media": float(b["mid"]),
+            "sup": float(b["upper"]),
+            "vwap": float(ind.session_vwap(bars).iloc[-1]),
+            "atr": float(ind.atr(bars, self.atr_period).iloc[-1]),
+        }
+
     def target_position(self, bars: pd.DataFrame) -> int:
         return int(self.target_series(bars).iloc[-1]) if len(bars) else 0

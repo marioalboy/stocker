@@ -114,7 +114,7 @@ def cmd_optimize(args) -> int:
     bt_kwargs = dict(
         volume=inst.volume, point_value=inst.point_value, stop_distance=inst.stop_distance,
         take_distance=inst.take_distance, cost_per_side=args.cost,
-        allow_short=inst.allow_short, entry_start=config.session.start,
+        allow_short=inst.allow_short and not args.long_only, entry_start=config.session.start,
         entry_end=config.session.stop_new_entries, flatten_at=config.session.flatten_at,
     )
     grid = opt.DEFAULT_GRIDS[args.strategy]
@@ -144,6 +144,7 @@ def cmd_optimize(args) -> int:
         "",
         f"- Dados: `{args.csv}`, {bars.index[0]:%d/%m/%Y} a {bars.index[-1]:%d/%m/%Y} "
         f"({len(bars):,} barras)",
+        f"- Operações: {'comprado e vendido' if bt_kwargs['allow_short'] else 'só comprado'}",
         f"- Custo: R$ {args.cost:.2f} por contrato por lado; volume {inst.volume:g}; stop de "
         f"proteção {inst.stop_distance} pontos; sessão {config.session.start:%H:%M}–"
         f"{config.session.stop_new_entries:%H:%M}, zeragem {config.session.flatten_at:%H:%M}",
@@ -316,6 +317,8 @@ def main(argv: list[str] | None = None) -> int:
     op.add_argument("--strategy", required=True, help="estratégia a otimizar")
     op.add_argument("--timeframe", help="agrupa as barras do CSV (ex.: M15 a partir de M5)")
     op.add_argument("--cost", type=float, default=0.0, help="custo por lado, em R$ por unidade")
+    op.add_argument("--long-only", action="store_true",
+                    help="só compras, mesmo com allow_short: true no config")
     op.add_argument("--train", type=int, default=12, help="meses de treino (padrão 12)")
     op.add_argument("--test", type=int, default=3, help="meses de teste (padrão 3)")
     op.add_argument("--min-trades", type=int, default=30,

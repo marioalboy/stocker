@@ -1,6 +1,7 @@
 # Otimização walk-forward: `adx_trend` em WIN$AUTO (M5)
 
 - Dados: `dados\win_m5.csv`, 02/05/2023 a 30/11/2026 (99,998 barras)
+- Operações: comprado e vendido
 - Custo: R$ 1.50 por contrato por lado; volume 1; stop de proteção 600 pontos; sessão 09:15–17:00, zeragem 17:45
 - Grade: 80 combinações válidas de 80; escolha pelo maior Sharpe no treino de 12 meses (mínimo 30 operações), testada nos 3 meses seguintes
 
@@ -9,7 +10,7 @@
 | | operações | resultado | acerto | fator de lucro | drawdown máx. | Sharpe |
 |---|---|---|---|---|---|---|
 | walk-forward | 614 | R$ 4,724.00 | 42% | 1.15 | R$ 2,839.80 | 0.81 |
-| parâmetros padrão da estratégia | 1673 | R$ 340.60 | 35% | 1.00 | R$ 5,944.60 | 0.03 |
+| parâmetros fixos do config | 559 | R$ 8,726.20 | 39% | 1.34 | R$ 1,604.00 | 1.55 |
 
 ## Janelas
 

@@ -62,6 +62,22 @@ de 06/2024 a 11/2026. Relatórios em `docs/otimizacao/`.
   dobrado (R$ 3,00/lado), R$ +2.578 (PF 1,09). Os parâmetros escolhidos mudam bastante
   de uma janela para outra.
 
+## Só comprado x os dois lados no `adx_trend` M5 (30/11/2026)
+Walk-forward fora da amostra, 06/2024–11/2026 (`stocker optimize --long-only`):
+
+| | Custo R$ 1,50/lado | Custo R$ 3,00/lado |
+|---|---|---|
+| Os dois lados | R$ +4.724, PF 1,15, Sharpe 0,81, DD R$ 2.840 | R$ +2.578, PF 1,09, Sharpe 0,46, DD R$ 3.008 |
+| Só comprado | R$ +2.600, PF 1,17, Sharpe 0,64, DD R$ 1.760 | R$ +2.925, PF 1,20, Sharpe 0,72, DD R$ 1.703 |
+
+- A vantagem dos dois lados no total vem das 3 primeiras janelas (06/2024–02/2025);
+  de 06/2025 em diante soma só R$ +186. Só comprado: positivo em 6 de 10 janelas e
+  R$ +3.754 de 12/2024 em diante.
+- A venda não mostrou ganho robusto: com custo maior, só comprado ganha mais, e o
+  drawdown é sempre menor. O período é de alta do índice; isso favorece as compras.
+- Risco: no WIN (futuro, alavancado) o comprado também pode perder mais que a margem;
+  a proteção vem do stop na corretora, da perda máxima diária e de operar só intraday.
+
 ## Teste na demo (desde 30/11/2026)
 - `config/config.yaml` local: só WIN$AUTO M5 com `adx_trend` (`adx_period` 20,
   `adx_min` 30, `atr_period` 14, `atr_mult` 2), `dry_run: false`; PETR4/rsi2 fora.

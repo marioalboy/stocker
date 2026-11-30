@@ -122,7 +122,11 @@ def test_classifier_bad_answers_become_unknown(client):
 def test_prompt_marks_cvm_items_by_delivery_date():
     cvm = NewsItem("PETR4", "CVM", "Fato Relevante: X", datetime(2026, 11, 30, tzinfo=TZ),
                    date_only=True)
-    assert "entregue à CVM em 30/11" in build_prompt(STOCK, [cvm], DAY)
+    prompt = build_prompt(STOCK, [cvm], DAY)
+    assert "entregue à CVM em segunda 30/11" in prompt
+    assert "Pregão anterior: segunda 30/11, fechamento às 17:00" in prompt
+    # segunda-feira: o pregão anterior é a sexta
+    assert "Pregão anterior: sexta 27/11" in build_prompt(STOCK, [cvm], date(2026, 11, 30))
 
 
 # -- regras -------------------------------------------------------------------------

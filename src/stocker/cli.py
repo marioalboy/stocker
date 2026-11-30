@@ -72,6 +72,8 @@ def _setup_logging(verbose: bool) -> None:
             logging.FileHandler("logs/stocker.log", encoding="utf-8"),
         ],
     )
+    for noisy in ("httpx", "httpx2", "anthropic"):  # uma linha por chamada HTTP
+        logging.getLogger(noisy).setLevel(logging.DEBUG if verbose else logging.WARNING)
 
 
 def cmd_run(args) -> int:

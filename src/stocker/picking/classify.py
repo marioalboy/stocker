@@ -11,7 +11,7 @@ import logging
 from dataclasses import dataclass, field, replace
 from datetime import date
 
-from .news import NewsItem, Stock
+from .news import NewsItem, Stock, previous_session_close
 
 log = logging.getLogger(__name__)
 
@@ -74,12 +74,22 @@ class Verdict:
 NO_NEWS = Verdict("neutra", "baixa", "sem notícias no período")
 
 
+WEEKDAYS = ("segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo")
+
+
+def _day(d) -> str:
+    return f"{WEEKDAYS[d.weekday()]} {d:%d/%m}"
+
+
 def build_prompt(stock: Stock, items: list[NewsItem], today: date) -> str:
-    lines = [f"Pregão de hoje: {today:%d/%m/%Y} (abertura às 10:00).",
+    prev = previous_session_close(today)
+    lines = [f"Pregão de hoje: {_day(today)}/{today:%Y} (abertura às 10:00).",
+             f"Pregão anterior: {_day(prev)}, fechamento às {prev:%H:%M}. O que saiu depois "
+             f"disso (inclusive no fim de semana) ainda não foi negociado e é novo para hoje.",
              f"Ação: {stock.ticker} ({stock.name})", "", "Notícias (mais recentes primeiro):"]
     for it in items:
-        when = (f"entregue à CVM em {it.published:%d/%m}" if it.date_only
-                else f"{it.published:%d/%m %H:%M}")
+        when = (f"entregue à CVM em {_day(it.published)}" if it.date_only
+                else f"{_day(it.published)} {it.published:%H:%M}")
         lines.append(f"- [{when}] {it.source}: {it.title}")
     lines += ["", f"Qual o efeito provável dessas notícias no preço de {stock.ticker} hoje?"]
     return "\n".join(lines)

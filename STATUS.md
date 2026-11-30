@@ -137,6 +137,12 @@ máxima de N dias ou cruzamento da média de N dias; dinheiro parado rende CDI; 
   dinheiro parado, o Ibovespa cai para +4,8% ao ano.
 - 26/10/2026: o Ibovespa caiu 13,9% no dia; o BOVA11 registra abertura a R$ 140 (-30%),
   que derrubaria um stop muito abaixo do nível. Real ou não, é o risco de salto.
+- **Com venda a descoberto também** (`--short`; espelho da compra, garantia rendendo CDI,
+  aluguel 1% ao ano): BOVA11 2018–2026 fora da amostra -2,6% ao ano (R$ -255 sobre
+  R$ 10 mil), pior queda 43%; sem o negócio a R$ 140, 0,0% e queda 32%; aluguel 3%:
+  -2,8%. Ibovespa 2005–2026: +9,5% ao ano, queda 38% (só compra: +9,8%, queda 17%).
+  As vendas somam de -0,8% a +2,9% ao ano conforme os parâmetros, contando o CDI da
+  garantia. A venda não melhora o resultado e aumenta a pior queda.
 - Dados: Yahoo (Ibovespa desde 2000, BOVA11 desde 2013) e CDI do Banco Central
   (`scripts/baixar_dados_swing.py`); o MT5 da Clear só tem 5 anos de diário.
 

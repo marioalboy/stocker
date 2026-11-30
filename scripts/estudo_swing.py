@@ -44,6 +44,9 @@ def main() -> None:
     ap.add_argument("--capital", type=float, default=10_000)
     ap.add_argument("--train-years", type=int, default=5)
     ap.add_argument("--no-cdi", action="store_true", help="dinheiro parado não rende")
+    ap.add_argument("--short", action="store_true", help="também vende a descoberto")
+    ap.add_argument("--borrow", type=float, default=0.01,
+                    help="aluguel ao ano na venda (fração; padrão 0.01 = 1%%)")
     args = ap.parse_args()
 
     bars = pd.read_csv(args.prices, parse_dates=["time"], index_col="time")
@@ -54,15 +57,18 @@ def main() -> None:
 
     runs = {}
     for (entry, period), stop in itertools.product(ENTRIES, STOPS):
-        runs[(entry, period, stop)] = simulate(bars, entry, period, stop, args.cost, cash)
+        runs[(entry, period, stop)] = simulate(bars, entry, period, stop, args.cost, cash,
+                                               allow_short=args.short, borrow_rate=args.borrow)
 
-    header = ("| | ao ano | R$ por ano sobre R$ {:,.0f} | pior queda | tempo comprado | "
+    header = ("| | ao ano | R$ por ano sobre R$ {:,.0f} | pior queda | tempo posicionado | "
               "operações/ano |").format(args.capital)
     sep = "|---|---|---|---|---|---|"
     first, last = bars.index[0], bars.index[-1]
     print(f"# Swing com stop móvel: {Path(args.prices).name}")
     print(f"\n{first:%d/%m/%Y} a {last:%d/%m/%Y}; custo {args.cost:.2%} por lado; dinheiro parado "
-          f"{'sem rendimento' if args.no_cdi else 'rende CDI'}\n")
+          f"{'sem rendimento' if args.no_cdi else 'rende CDI'}; "
+          + (f"compra e venda (aluguel {args.borrow:.1%} ao ano)\n" if args.short
+             else "só compra\n"))
 
     # 1) histórico inteiro, parâmetros escolhidos olhando tudo (otimista)
     stats = {k: annual_stats(r.equity, r.in_market, len(r.trades)) for k, r in runs.items()}

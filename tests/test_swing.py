@@ -77,3 +77,44 @@ def test_buy_and_hold_e_estatisticas_anuais():
     yearly = calendar_returns(eq)
     assert list(yearly.index) == [2024, 2025]
     assert (1 + yearly).prod() == pytest.approx(1.21)
+
+
+def test_venda_stop_desce_com_o_preco_e_nunca_sobe():
+    rows = [(100, 100, 100, 100), (100, 100, 100, 99),   # sinal de venda no dia 1
+            (100, 101, 94, 95),     # vende a 100 (stop 110); fecha 95 -> stop 104,5
+            (95, 96, 80, 80),       # fecha 80 -> stop 88
+            (82, 90, 81, 86)]       # máxima 90 toca 88 -> recompra a 88
+    res = simulate(daily(rows), "breakout", 1, stop_pct=0.10, cost_pct=0,
+                   allow_short=True, borrow_rate=0)
+    (t,) = res.trades
+    assert t.entry_price == 100 and t.exit_price == pytest.approx(88)
+    assert t.exit_reason == "stop (venda)" and t.ret == pytest.approx(0.12)
+    assert res.equity.iloc[-1] == pytest.approx(1.12)
+    assert res.position.tolist() == [0, 0, -1, -1, -1]
+    # sem allow_short, o mesmo sinal não opera
+    assert simulate(daily(rows), "breakout", 1, stop_pct=0.10, cost_pct=0).trades == []
+
+
+def test_venda_com_salto_para_cima_recompra_na_abertura():
+    rows = [(100, 100, 100, 100), (100, 100, 100, 99),
+            (100, 101, 99, 100),    # vende a 100, stop 110
+            (125, 126, 120, 122)]   # abre 125, acima do stop: recompra a 125
+    (t,) = simulate(daily(rows), "breakout", 1, stop_pct=0.10, cost_pct=0,
+                    allow_short=True, borrow_rate=0).trades
+    assert t.exit_price == 125 and t.exit_reason == "stop (salto) (venda)"
+    assert t.ret == pytest.approx(-0.25)
+
+
+def test_venda_garantia_rende_e_paga_aluguel():
+    rows = [(100, 100, 100, 100), (100, 100, 100, 99)] + [(100, 100, 100, 100)] * 3
+    bars = daily(rows)
+    rate = pd.Series(0.001, index=bars.index)
+    res = simulate(bars, "breakout", 1, stop_pct=0.10, cost_pct=0, cash_rate=rate,
+                   allow_short=True, borrow_rate=0.0252)
+    # dias 0-1 fora (rende), dias 2-4 vendido a 100 com preço parado: rende e paga
+    # aluguel de 0,0252/252 = 0,01% ao dia sobre 1,00 vendido
+    cash = 1.001 ** 2
+    units = cash / 100
+    for _ in range(3):
+        cash = cash * 1.001 - units * 100 * 0.0001
+    assert res.equity.iloc[-1] == pytest.approx(cash)

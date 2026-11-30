@@ -39,10 +39,13 @@ class SwingResult:
     trades: list[SwingTrade]
     equity: pd.Series  # patrimônio diário, marcado a mercado (capital inicial = 1)
     in_market: pd.Series  # True nos dias com posição
+    position: pd.Series | None = None  # +1 comprado, -1 vendido, 0 fora
 
 
-def entry_signals(bars: pd.DataFrame, entry: str, entry_period: int) -> np.ndarray:
-    close = bars["close"]
+def entry_signals(bars: pd.DataFrame, entry: str, entry_period: int,
+                  side: int = 1) -> np.ndarray:
+    """Sinais de compra (side=1) ou, no espelho, de venda (side=-1)."""
+    close = bars["close"] * side  # no espelho, "subir" vira cair
     if entry == "breakout":
         prior_high = close.shift(1).rolling(entry_period).max()
         sig = close > prior_high
@@ -62,53 +65,85 @@ def simulate(
     stop_pct: float = 0.10,
     cost_pct: float = 0.0005,
     cash_rate: pd.Series | None = None,
+    allow_short: bool = False,
+    borrow_rate: float = 0.01,
 ) -> SwingResult:
+    """Com `allow_short`, também vende a descoberto no espelho: sinal de venda, stop
+    `stop_pct` acima do menor fechamento desde a venda (só desce), saída se a máxima
+    tocar o stop (ou na abertura, se o dia já abrir acima). Vendido, o capital fica
+    como garantia rendendo `cash_rate` e paga aluguel de `borrow_rate` ao ano sobre o
+    valor vendido. Cada posição só termina pelo stop."""
     if not 0 < stop_pct < 1:
         raise ValueError("stop_pct precisa estar entre 0 e 1")
-    signal = entry_signals(bars, entry, entry_period)
+    buy_sig = entry_signals(bars, entry, entry_period, 1)
+    sell_sig = entry_signals(bars, entry, entry_period, -1) if allow_short else None
     o, h, l, c = (bars[k].to_numpy(float) for k in ("open", "high", "low", "close"))
     idx = bars.index
     rate = (cash_rate.reindex(idx).fillna(0.0).to_numpy(float)
             if cash_rate is not None else np.zeros(len(bars)))
 
     equity = np.empty(len(bars))
-    in_mkt = np.zeros(len(bars), dtype=bool)
+    position = np.zeros(len(bars), dtype=int)
     trades: list[SwingTrade] = []
-    cash = 1.0
-    units = 0.0
-    entry_px = stop = top = 0.0
+    cash = 1.0  # comprado: 0 (o capital está nas cotas); vendido: a garantia
+    units = 0.0  # cotas: positivo comprado, negativo vendido
+    side = 0
+    entry_px = stop = extreme = start_equity = 0.0
     entry_t = None
 
+    def close_position(i: int, px: float, reason: str) -> None:
+        nonlocal cash, units, side
+        if side > 0:
+            cash = units * px * (1 - cost_pct)
+        else:
+            cash += units * (px - entry_px) - abs(units) * px * cost_pct
+        ret = cash / start_equity - 1
+        trades.append(SwingTrade(entry_t, idx[i], entry_px, px, ret,
+                                 reason if side > 0 else f"{reason} (venda)"))
+        units, side = 0.0, 0
+
     for i in range(len(bars)):
-        if units == 0 and i > 0 and signal[i - 1]:
-            entry_px, entry_t = o[i], idx[i]
-            units = cash * (1 - cost_pct) / entry_px
-            cash = 0.0
-            stop = entry_px * (1 - stop_pct)
-            top = entry_px
-        if units > 0:
-            in_mkt[i] = True
-            exit_px = None
-            if o[i] <= stop and entry_t != idx[i]:
-                exit_px, reason = o[i], "stop (salto)"
-            elif l[i] <= stop:
-                exit_px, reason = stop, "stop"
-            if exit_px is not None:
-                cash = units * exit_px * (1 - cost_pct)
-                trades.append(SwingTrade(entry_t, idx[i], entry_px, exit_px,
-                                         exit_px / entry_px * (1 - cost_pct) ** 2 - 1, reason))
-                units = 0.0
+        if side == 0 and i > 0:
+            new = 1 if buy_sig[i - 1] else -1 if sell_sig is not None and sell_sig[i - 1] else 0
+            if new:
+                side, entry_px, entry_t, start_equity = new, o[i], idx[i], cash
+                if side > 0:
+                    units, cash = cash * (1 - cost_pct) / entry_px, 0.0
+                else:
+                    units = -cash / entry_px
+                    cash -= cash * cost_pct
+                stop = entry_px * (1 - side * stop_pct)
+                extreme = entry_px
+        if side != 0:
+            position[i] = side
+            if side < 0:  # garantia rende; aluguel sobre o valor vendido
+                cash *= 1 + rate[i]
+                cash -= abs(units) * c[i] * borrow_rate / 252
+            gap = entry_t != idx[i] and (o[i] <= stop if side > 0 else o[i] >= stop)
+            touched = l[i] <= stop if side > 0 else h[i] >= stop
+            if gap:
+                close_position(i, o[i], "stop (salto)")
+            elif touched:
+                close_position(i, stop, "stop")
+            elif side > 0:
+                extreme = max(extreme, c[i])
+                stop = max(stop, extreme * (1 - stop_pct))
             else:
-                top = max(top, c[i])
-                stop = max(stop, top * (1 - stop_pct))
+                extreme = min(extreme, c[i])
+                stop = min(stop, extreme * (1 + stop_pct))
         else:
             cash *= 1 + rate[i]
-        equity[i] = cash + units * c[i]
+        if side > 0:
+            equity[i] = units * c[i]
+        elif side < 0:
+            equity[i] = cash + units * (c[i] - entry_px)
+        else:
+            equity[i] = cash
 
-    if units > 0:  # posição aberta no fim: marca a mercado como saída
-        trades.append(SwingTrade(entry_t, idx[-1], entry_px, c[-1],
-                                 c[-1] / entry_px * (1 - cost_pct) ** 2 - 1, "em aberto"))
-    return SwingResult(trades, pd.Series(equity, index=idx), pd.Series(in_mkt, index=idx))
+    if side != 0:  # posição aberta no fim: marca a mercado como saída
+        close_position(len(bars) - 1, c[-1], "em aberto")
+    pos = pd.Series(position, index=idx)
+    return SwingResult(trades, pd.Series(equity, index=idx), pos != 0, pos)
 
 
 def buy_and_hold(bars: pd.DataFrame, cost_pct: float = 0.0005) -> pd.Series:

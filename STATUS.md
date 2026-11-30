@@ -118,6 +118,28 @@ de 1 WIN), stop R$ 0,60 (~0,34%), dados de 05/2023 a 11/2026 (`stocker export BO
 - A série `WIN$` do MT5 é **ajustada** pelas rolagens (05/2023 aparece a ~152 mil, com o
   índice a ~105 mil): diferenças intradiárias são reais, mas o nível de preço antigo não.
 
+## Swing trade do BOVA11 com stop móvel (30/11/2026)
+Ideia do usuário: só comprado, sem alavancagem, R$ 10 mil, stop que sobe com o preço.
+Simulado no diário (`src/stocker/swing.py`, `scripts/estudo_swing.py`, relatórios em
+`docs/swing/`): stop X% abaixo do maior fechamento desde a entrada, executado como
+ordem na corretora (salto na abertura sai na abertura); entrada por rompimento da
+máxima de N dias ou cruzamento da média de N dias; dinheiro parado rende CDI; custo
+0,05% por lado. Fora da amostra: escolhe com 5 anos, testa no ano seguinte.
+
+| Por ano, sobre R$ 10 mil | Estratégia (fora da amostra) | Comprar e segurar | Só CDI |
+|---|---|---|---|
+| BOVA11 2018–2026 | -0,4% (R$ -38), pior queda 36% | +10,0% (R$ +998), queda 47% | +9,1% (R$ +915) |
+| idem, sem o negócio a R$ 140 de 26/10/2026 | +2,2% (R$ +220), queda 36% | | |
+| Ibovespa 2005–2026 (otimista: sem saltos na abertura) | +9,8% (R$ +975), queda 17% | +9,2% (R$ +923), queda 60% | +10,6% (R$ +1.061) |
+
+- Não supera o CDI em nenhum cenário, nem com os parâmetros escolhidos olhando o
+  histórico inteiro (melhor no BOVA11: +9,5% ao ano contra 9,8% do CDI). Sem o CDI no
+  dinheiro parado, o Ibovespa cai para +4,8% ao ano.
+- 26/10/2026: o Ibovespa caiu 13,9% no dia; o BOVA11 registra abertura a R$ 140 (-30%),
+  que derrubaria um stop muito abaixo do nível. Real ou não, é o risco de salto.
+- Dados: Yahoo (Ibovespa desde 2000, BOVA11 desde 2013) e CDI do Banco Central
+  (`scripts/baixar_dados_swing.py`); o MT5 da Clear só tem 5 anos de diário.
+
 ## Teste na demo (desde 30/11/2026)
 - `config/config.yaml` local: só WIN$AUTO M5 com `adx_trend` (`adx_period` 20,
   `adx_min` 30, `atr_period` 14, `atr_mult` 2), `dry_run: false`; PETR4/rsi2 fora.

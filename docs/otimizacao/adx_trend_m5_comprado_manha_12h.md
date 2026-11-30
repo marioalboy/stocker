@@ -27,6 +27,14 @@
 | 06/2026–08/2026 | adx_period=20, adx_min=30, atr_mult=2.0 | 2.72 | 19 | R$ 225.60 |
 | 09/2026–11/2026 | adx_period=20, adx_min=30, atr_mult=2.0 | 2.42 | 14 | R$ 1,140.60 |
 
+## Fora da amostra por ano
+
+| ano | operações | resultado | acerto |
+|---|---|---|---|
+| 2024 | 62 | R$ -737.40 | 32% |
+| 2025 | 116 | R$ 2,521.40 | 40% |
+| 2026 | 86 | R$ 4,077.40 | 41% |
+
 ## 10 melhores no histórico inteiro (dentro da amostra: otimista)
 
 | parâmetros | operações | resultado | acerto | fator de lucro | drawdown máx. | Sharpe |

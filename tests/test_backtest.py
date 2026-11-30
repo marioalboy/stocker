@@ -54,3 +54,24 @@ def test_backtest_stop_com_salto_executa_na_abertura():
     assert result.trades[0].exit_reason == "stop"
     assert result.trades[0].exit_price == 6  # não 8: o stop não protege contra o salto
     assert result.trades[0].pnl == pytest.approx(-5)
+
+
+def test_between_e_by_year():
+    from stocker.backtest import BacktestResult, Trade
+    import pandas as pd
+
+    def tr(entry, pnl):
+        t = pd.Timestamp(entry)
+        return Trade(t, t + pd.Timedelta(hours=1), 1, 100, 100, 1, pnl, "sinal")
+
+    trades = [tr("2023-12-29 10:00", 50), tr("2024-01-02 10:00", 100),
+              tr("2024-06-03 10:00", -40), tr("2025-03-03 10:00", 30)]
+    res = BacktestResult(trades, pd.Series(dtype=float))
+    sub = res.between(pd.Timestamp("2024-01-01"), pd.Timestamp("2025-01-01"))
+    assert [t.pnl for t in sub.trades] == [100, -40]
+    assert sub.net_pnl == 60 and sub.max_drawdown == 40
+    yearly = res.between(pd.Timestamp("2024-01-01")).by_year()
+    assert yearly["year"].tolist() == [2024, 2025]
+    assert yearly["pnl"].tolist() == [60, 30]
+    assert yearly["win_rate"].tolist() == [0.5, 1.0]
+    assert res.between(pd.Timestamp("2030-01-01")).by_year().empty

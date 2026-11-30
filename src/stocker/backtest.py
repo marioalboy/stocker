@@ -60,6 +60,28 @@ class BacktestResult:
             f"acerto: {self.win_rate:.0%} | drawdown máx.: R$ {self.max_drawdown:,.2f}"
         )
 
+    def between(self, start=None, end=None) -> "BacktestResult":
+        """Só as operações abertas no período (`end` exclusivo). Equivale a rodar só no
+        período quando as operações são independentes (day trade)."""
+        trades = [t for t in self.trades
+                  if (start is None or t.entry_time >= start)
+                  and (end is None or t.entry_time < end)]
+        return BacktestResult(trades=trades, equity=_equity(trades))
+
+    def by_year(self) -> pd.DataFrame:
+        """Operações, resultado, acerto e drawdown de cada ano (pela data de entrada)."""
+        rows = []
+        for year in sorted({t.entry_time.year for t in self.trades}):
+            sub = self.between(pd.Timestamp(year, 1, 1), pd.Timestamp(year + 1, 1, 1))
+            rows.append({"year": year, "trades": len(sub.trades), "pnl": sub.net_pnl,
+                         "win_rate": sub.win_rate, "max_dd": sub.max_drawdown})
+        return pd.DataFrame(rows, columns=["year", "trades", "pnl", "win_rate", "max_dd"])
+
+
+def _equity(trades: list[Trade]) -> pd.Series:
+    return pd.Series([t.pnl for t in trades], index=[t.exit_time for t in trades],
+                     dtype=float).cumsum()
+
 
 def run_backtest(
     bars: pd.DataFrame,
@@ -144,5 +166,4 @@ def run_backtest(
     if pos != 0:
         close(index[-1], closes[-1], "fim dos dados")
 
-    equity = pd.Series([tr.pnl for tr in trades], index=[tr.exit_time for tr in trades]).cumsum()
-    return BacktestResult(trades=trades, equity=equity)
+    return BacktestResult(trades=trades, equity=_equity(trades))

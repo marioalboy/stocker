@@ -109,7 +109,19 @@ def cmd_backtest(args) -> int:
             else {}
         ),
     )
+    if args.start or args.end:
+        result = result.between(
+            pd.Timestamp(args.start) if args.start else None,
+            pd.Timestamp(args.end) + pd.Timedelta(days=1) if args.end else None,
+        )
     print(result.summary())
+    yearly = result.by_year()
+    if len(yearly) > 1:
+        print("\n| ano | operações | resultado | acerto | drawdown máx. |")
+        print("|---|---|---|---|---|")
+        for r in yearly.itertuples():
+            print(f"| {r.year} | {r.trades} | R$ {r.pnl:,.2f} | {r.win_rate:.0%} "
+                  f"| R$ {r.max_dd:,.2f} |")
     return 0
 
 
@@ -204,6 +216,14 @@ def cmd_optimize(args) -> int:
         sharpe = f"{c.train['sharpe']:.2f}" if c.train else "-"
         lines.append(f"| {c.window.test_start:%m/%Y}–{end:%m/%Y} | {_fmt_params(c.spec, keys)} "
                      f"| {sharpe} | {c.test['trades']} | R$ {c.test['pnl']:,.2f} |")
+
+    oos = wf.oos_trades
+    if len(oos):
+        lines += ["", "## Fora da amostra por ano", "",
+                  "| ano | operações | resultado | acerto |", "|---|---|---|---|"]
+        for year, g in oos.groupby(oos["entry_time"].dt.year):
+            lines.append(f"| {year} | {len(g)} | R$ {g['pnl'].sum():,.2f} | "
+                         f"{(g['pnl'] > 0).mean():.0%} |")
 
     full = [(s, opt.metrics(t, days)) for s, t in runs if len(t) >= args.min_trades]
     full.sort(key=lambda x: x[1]["sharpe"], reverse=True)
@@ -344,6 +364,11 @@ def main(argv: list[str] | None = None) -> int:
     bt.add_argument("symbol", help="símbolo como está no config (ex.: PETR4)")
     bt.add_argument("csv", help="CSV com colunas time,open,high,low,close,volume")
     bt.add_argument("--cost", type=float, default=0.0, help="custo por lado, em R$ por unidade")
+    bt.add_argument("--start", type=date.fromisoformat, metavar="AAAA-MM-DD",
+                    help="só conta operações abertas a partir desta data (os indicadores "
+                         "usam o histórico anterior)")
+    bt.add_argument("--end", type=date.fromisoformat, metavar="AAAA-MM-DD",
+                    help="só conta operações abertas até esta data (inclusive)")
     _add_session_args(bt)
     bt.set_defaults(func=cmd_backtest)
 

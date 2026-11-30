@@ -155,6 +155,24 @@ máxima de N dias ou cruzamento da média de N dias; dinheiro parado rende CDI; 
 - Dados: Yahoo (Ibovespa desde 2000, BOVA11 desde 2013) e CDI do Banco Central
   (`scripts/baixar_dados_swing.py`); o MT5 da Clear só tem 5 anos de diário.
 
+## Robô do WIN ligado em 01/2024 com R$ 10 mil (30/11/2026)
+Config atual (`adx_trend`, só comprado, entradas até 12:00, zeragem 12:30, 1 contrato),
+até 27/11/2026; `stocker backtest --start`, relatório do optimize por ano e
+`scripts/robo_win_capital.py` (IR de day trade 20% por mês com compensação de prejuízo;
+CDI sobre a garantia com IR médio de 17,5%, se a Clear aceitar Tesouro como garantia).
+
+| | 2024 | 2025 | 2026 | Por ano | R$ 10 mil viram |
+|---|---|---|---|---|---|
+| Backtest (parâmetros do config), bruto | R$ +523 | R$ +2.672 | R$ +4.069 | R$ +2.498 | |
+| idem, líquido de IR + CDI da garantia | R$ +1.259 | R$ +3.524 | R$ +4.806 | R$ +3.298 | R$ 19.590 |
+| Fora da amostra (desde 06/2024), bruto | R$ -737 | R$ +2.521 | R$ +4.077 | R$ +2.016 | |
+| idem, líquido de IR + CDI da garantia | R$ +160 | R$ +3.365 | R$ +4.681 | R$ +2.822 | R$ 18.206 |
+| Só CDI, líquido de IR | | | | ~R$ +1.200 | ~R$ 13.500 |
+
+- Pior queda do robô: R$ 874 (backtest), R$ 1.342 (fora da amostra). Custo dobrado
+  (R$ 3/lado): backtest R$ +6.619, fora da amostra R$ +3.634 no período.
+- 2024 foi fraco (fora da amostra começa em 06/2024 e perde R$ 737); 2025 e 2026 bons.
+
 ## Teste na demo (desde 30/11/2026)
 - `config/config.yaml` local: só WIN$AUTO M5 com `adx_trend` (`adx_period` 20,
   `adx_min` 30, `atr_period` 14, `atr_mult` 2), `dry_run: false`; PETR4/rsi2 fora.

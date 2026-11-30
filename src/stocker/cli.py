@@ -16,6 +16,16 @@ from .config import Config, InstrumentConfig, load_config
 from .strategy import build_strategy
 
 
+def ask_yes(question: str) -> bool:
+    """Confirmação s/N. Sem terminal para responder, vale não. Ignora o BOM que o
+    PowerShell 5.1 põe no texto enviado por pipe (ex.: "s" | stocker flatten)."""
+    try:
+        answer = input(question)
+    except EOFError:
+        return False
+    return answer.lstrip("﻿").strip().lower() in ("s", "sim", "y", "yes")
+
+
 def _setup_logging(verbose: bool) -> None:
     Path("logs").mkdir(exist_ok=True)
     logging.basicConfig(
@@ -205,14 +215,9 @@ def cmd_flatten(args) -> int:
             print(f"  {symbol}: {'comprado' if net > 0 else 'vendido'} {abs(net):g}")
         print("atenção: se o robô estiver rodando, pare-o antes; senão ele pode reabrir a "
               "posição na próxima barra")
-        if not args.yes:
-            try:
-                answer = input(f"Zerar a mercado na conta {kind}? [s/N] ")
-            except EOFError:  # sem terminal para responder
-                answer = ""
-            if answer.strip().lower() not in ("s", "sim", "y", "yes"):
-                print("cancelado: nada foi enviado")
-                return 1
+        if not args.yes and not ask_yes(f"Zerar a mercado na conta {kind}? [s/N] "):
+            print("cancelado: nada foi enviado")
+            return 1
 
         ok = True
         for o in flatten_positions(broker, positions):
@@ -249,7 +254,7 @@ def cmd_check(args) -> int:
         return 1
 
     def confirm(question: str) -> bool:
-        return args.yes or input(question).strip().lower() in ("s", "sim", "y", "yes")
+        return args.yes or ask_yes(question)
 
     ok = run_check(config, broker, order_test=args.order_test, confirm=confirm)
     return 0 if ok else 1

@@ -41,6 +41,9 @@ class FakeBroker(Broker):
     def position(self, symbol):
         return self.positions.get(symbol, 0.0)
 
+    def open_positions(self):
+        return {s: v for s, v in self.positions.items() if v != 0}
+
     def market_order(self, symbol, side, volume, sl=None, tp=None, comment=""):
         sign = 1 if side is Side.BUY else -1
         self.positions[symbol] = self.positions.get(symbol, 0.0) + sign * volume

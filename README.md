@@ -88,6 +88,18 @@ confirmação.
 
 Para enviar ordens na **demo**, coloque `dry_run: false` no `config/config.yaml`.
 
+Para zerar posições abertas a mercado (pare o robô antes, senão ele pode reabrir a
+posição na próxima barra):
+
+```powershell
+stocker flatten                      # lista todas as posições da conta e pede confirmação
+stocker flatten --symbol 'WIN$AUTO'  # só o contrato vigente do WIN
+stocker flatten --yes                # sem confirmação
+```
+
+Ele confere cada ativo depois da ordem e avisa se algum não zerou. A trava de conta real
+vale aqui também.
+
 Para gerar os dados do backtest, exporte o histórico do MT5 para CSV
 (`time,open,high,low,close,volume`):
 

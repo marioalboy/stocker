@@ -167,6 +167,16 @@ class MT5Broker(Broker):
             net += p.volume if p.type == self.mt5.POSITION_TYPE_BUY else -p.volume
         return net
 
+    def open_positions(self) -> dict[str, float]:
+        positions = self.mt5.positions_get()
+        if positions is None:
+            raise BrokerError(f"positions_get falhou: {self.mt5.last_error()}")
+        net: dict[str, float] = {}
+        for p in positions:
+            sign = 1 if p.type == self.mt5.POSITION_TYPE_BUY else -1
+            net[p.symbol] = net.get(p.symbol, 0.0) + sign * p.volume
+        return {s: v for s, v in net.items() if abs(v) > 1e-9}
+
     # -- ordens ---------------------------------------------------------------
 
     def _filling(self, info) -> int:

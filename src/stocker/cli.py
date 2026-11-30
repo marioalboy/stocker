@@ -1,4 +1,4 @@
-"""Linha de comando: `stocker run`, `backtest`, `optimize`, `export` e `check`."""
+"""Linha de comando: `stocker run`, `backtest`, `optimize`, `export`, `flatten` e `check`."""
 
 from __future__ import annotations
 
@@ -179,6 +179,60 @@ def cmd_optimize(args) -> int:
     return 0
 
 
+def cmd_flatten(args) -> int:
+    from .broker.mt5 import MT5Broker
+    from .contracts import resolve_symbol
+    from .flatten import flatten_positions, select_positions
+
+    config = load_config(args.config) if Path(args.config).exists() else Config()
+    symbols = [resolve_symbol(s, date.today()) for s in args.symbol] if args.symbol else None
+    try:
+        broker = MT5Broker(config.mt5, allow_live=config.live_unlocked)
+        broker.connect()
+    except BrokerError as exc:
+        print(f"[FALHA] {exc}", file=sys.stderr)
+        return 1
+    try:
+        account = broker.account()
+        positions = select_positions(broker, symbols)
+        if not positions:
+            print("nenhuma posição aberta" + (f" em {', '.join(symbols)}" if symbols else ""))
+            return 0
+
+        kind = "DEMO" if account.is_demo else "REAL"
+        print(f"conta {account.login} em {account.server} ({kind}): posições abertas")
+        for symbol, net in positions.items():
+            print(f"  {symbol}: {'comprado' if net > 0 else 'vendido'} {abs(net):g}")
+        print("atenção: se o robô estiver rodando, pare-o antes; senão ele pode reabrir a "
+              "posição na próxima barra")
+        if not args.yes:
+            try:
+                answer = input(f"Zerar a mercado na conta {kind}? [s/N] ")
+            except EOFError:  # sem terminal para responder
+                answer = ""
+            if answer.strip().lower() not in ("s", "sim", "y", "yes"):
+                print("cancelado: nada foi enviado")
+                return 1
+
+        ok = True
+        for o in flatten_positions(broker, positions):
+            if o.error:
+                ok = False
+                print(f"[FALHA] {o.symbol}: {o.error}. Zere manualmente no MT5!")
+            elif o.after != 0:
+                ok = False
+                print(f"[FALHA] {o.symbol}: ordem {o.order_id} a {o.price:g}, mas ainda há "
+                      f"posição {o.after:g}. Zere manualmente no MT5!")
+            else:
+                print(f"[OK   ] {o.symbol}: zerado (ordem {o.order_id} a {o.price:g})")
+        return 0 if ok else 1
+    except BrokerError as exc:
+        print(f"[FALHA] {exc}", file=sys.stderr)
+        return 1
+    finally:
+        broker.shutdown()
+
+
 def cmd_check(args) -> int:
     from .broker.mt5 import MT5Broker
     from .diagnostics import run_check
@@ -265,6 +319,13 @@ def main(argv: list[str] | None = None) -> int:
     op.add_argument("--jobs", type=int, help="processos em paralelo (padrão: todos os núcleos)")
     op.add_argument("--out", help="grava o relatório em Markdown neste arquivo")
     op.set_defaults(func=cmd_optimize)
+
+    fl = sub.add_parser("flatten", help="zera a mercado as posições abertas na conta")
+    fl.add_argument("--symbol", action="append", metavar="SIMBOLO",
+                    help="só este ativo (pode repetir; WIN$AUTO vira o contrato vigente); "
+                         "padrão: todas as posições da conta")
+    fl.add_argument("--yes", action="store_true", help="não pede confirmação")
+    fl.set_defaults(func=cmd_flatten)
 
     ex = sub.add_parser("export", help="baixa barras fechadas do MT5 para um CSV de backtest")
     ex.add_argument("symbol", help="ativo no MT5 (ex.: WIN$, PETR4); WIN$AUTO vira o "

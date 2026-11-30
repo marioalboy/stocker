@@ -83,6 +83,10 @@ class Broker(ABC):
     def position(self, symbol: str) -> float:
         """Posição líquida: positiva comprada, negativa vendida."""
 
+    def open_positions(self) -> dict[str, float]:
+        """Posição líquida de cada ativo com posição aberta na conta."""
+        raise NotImplementedError
+
     @abstractmethod
     def market_order(
         self,

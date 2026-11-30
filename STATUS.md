@@ -1,4 +1,4 @@
-# Status do projeto (29/11/2026)
+# Status do projeto (30/11/2026)
 
 ## O que já existe
 - Projeto Python com estratégia de exemplo (cruzamento de médias), gestão de risco,
@@ -15,12 +15,16 @@
   parâmetros; não compensa, porque o Python faz isso com validação fora da amostra.
 - A conexão MT5 do projeto fica guardada caso se mude para uma corretora com MT5 (ex.: Genial).
 
-## Decisão pendente
-- **A.** Ficar na Rico: robô em NTSL no ProfitPRO; Python para pesquisar e validar
-  estratégias (recomendado para começar).
-- **B.** Abrir conta numa corretora com MT5 e executar direto pelo Python.
+## Decisão tomada (30/11/2026)
+- **Caminho B:** conta nova na **Clear** (grupo XP), que oferece MetaTrader 5. O robô
+  executa direto pelo Python e a conexão MT5 já feita continua valendo.
+- A conta de day trade fica separada dos investimentos tradicionais (Rico).
+- Custos da Clear: ver `docs/custos_clear.md` (corretagem zero; MT5 real grátis com volume
+  mínimo de minicontratos e RLP ativo; demo R$ 9,90/mês).
 
-## Próximos passos (caminho A)
+## Próximos passos
+(A lista abaixo foi escrita para o caminho A; os itens 3 e 4, de Profit/NTSL, deixam de
+valer, e os dados históricos passam a vir do próprio MT5.)
 1. Implementar as estratégias candidatas:
    - rompimento da faixa de abertura (WIN, 5 min);
    - volta à média com Bollinger/VWAP (WIN, 5 min);
@@ -32,5 +36,5 @@
 5. Atualizar o README (MT5 passa a ser opcional).
 
 ## Do lado do usuário
-- Decidir entre A e B.
-- Exportar do Profit o histórico do WIN (5 min) e das ações escolhidas em CSV.
+- Concluir a abertura da conta na Clear e instalar o MT5 (conta demo para testes).
+- Confirmar na página de custos o mínimo de minicontratos para isenção do MT5 (1 ou 5).

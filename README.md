@@ -88,11 +88,25 @@ confirmação.
 
 Para enviar ordens na **demo**, coloque `dry_run: false` no `config/config.yaml`.
 
-Backtest a partir de um CSV (`time,open,high,low,close,volume`):
+Para gerar os dados do backtest, exporte o histórico do MT5 para CSV
+(`time,open,high,low,close,volume`):
 
-```bash
-stocker backtest WIN$AUTO dados/win_m5.csv --cost 1.5   # R$ por contrato por lado
-stocker backtest PETR4 dados/petr4_d1.csv --cost 0.01
+```powershell
+stocker export 'WIN$' M5 dados\win_m5.csv     # série contínua do mini índice
+stocker export PETR4 D1 dados\petr4_d1.csv
+stocker export 'WIN$' M5 dados\win_2025.csv --start 2025-01-01 --end 2025-12-31
+```
+
+Sem `--bars`/`--start`, vem tudo o que o terminal fornece, até o limite de "Máx. barras
+no gráfico" (*Ferramentas → Opções → Gráficos*). Na primeira vez o terminal baixa o
+histórico do servidor e pode levar alguns minutos. No PowerShell, ponha entre **aspas
+simples** os símbolos com `$` (`'WIN$AUTO'`); sem elas, o `$AUTO` vira variável vazia.
+
+Backtest a partir do CSV:
+
+```powershell
+stocker backtest 'WIN$AUTO' dados\win_m5.csv --cost 1.5   # R$ por contrato por lado
+stocker backtest PETR4 dados\petr4_d1.csv --cost 0.01
 ```
 
 O primeiro argumento é o `symbol` como está no config (é de lá que vêm a estratégia e

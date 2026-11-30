@@ -1,10 +1,11 @@
-"""Linha de comando: `stocker run`, `stocker backtest` e `stocker check`."""
+"""Linha de comando: `stocker run`, `stocker backtest`, `stocker export` e `stocker check`."""
 
 from __future__ import annotations
 
 import argparse
 import logging
 import sys
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -89,6 +90,40 @@ def cmd_check(args) -> int:
     return 0 if ok else 1
 
 
+def cmd_export(args) -> int:
+    from .broker.mt5 import MT5Broker
+    from .contracts import resolve_symbol
+    from .export import export_bars
+
+    config = load_config(args.config) if Path(args.config).exists() else Config()
+    symbol = resolve_symbol(args.symbol, date.today())
+    try:
+        broker = MT5Broker(config.mt5, allow_live=config.live_unlocked)
+        broker.connect()
+    except BrokerError as exc:
+        print(f"[FALHA] {exc}", file=sys.stderr)
+        return 1
+    try:
+        limit = broker.max_bars()
+        count = min(args.bars, limit) if args.bars else limit
+        print(f"buscando até {count:,} barras de {symbol} {args.timeframe.upper()} "
+              "(na primeira vez o terminal baixa o histórico e pode levar minutos)...")
+        bars = export_bars(broker, symbol, args.timeframe, args.csv, count,
+                           start=args.start, end=args.end)
+    except (BrokerError, ValueError) as exc:
+        print(f"[FALHA] {exc}", file=sys.stderr)
+        return 1
+    finally:
+        broker.shutdown()
+
+    print(f"{len(bars):,} barras de {symbol} {args.timeframe.upper()} "
+          f"({bars.index[0]:%Y-%m-%d %H:%M} a {bars.index[-1]:%Y-%m-%d %H:%M}) -> {args.csv}")
+    if count == limit and not args.start and len(bars) >= limit:
+        print("aviso: atingiu o limite de 'Máx. barras no gráfico' do terminal; para mais "
+              "histórico, aumente em Ferramentas > Opções > Gráficos")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="stocker")
     parser.add_argument("-c", "--config", default="config/config.yaml")
@@ -104,6 +139,17 @@ def main(argv: list[str] | None = None) -> int:
     bt.add_argument("csv", help="CSV com colunas time,open,high,low,close,volume")
     bt.add_argument("--cost", type=float, default=0.0, help="custo por lado, em R$ por unidade")
     bt.set_defaults(func=cmd_backtest)
+
+    ex = sub.add_parser("export", help="baixa barras fechadas do MT5 para um CSV de backtest")
+    ex.add_argument("symbol", help="ativo no MT5 (ex.: WIN$, PETR4); WIN$AUTO vira o "
+                                   "contrato vigente")
+    ex.add_argument("timeframe", help="M1, M5, M15, H1, D1...")
+    ex.add_argument("csv", help="arquivo de saída (ex.: dados/win_m5.csv)")
+    ex.add_argument("--bars", type=int, help="quantidade máxima de barras (padrão: todas "
+                                             "que o terminal fornecer)")
+    ex.add_argument("--start", type=date.fromisoformat, help="data inicial, AAAA-MM-DD")
+    ex.add_argument("--end", type=date.fromisoformat, help="data final (inclusive), AAAA-MM-DD")
+    ex.set_defaults(func=cmd_export)
 
     ck = sub.add_parser("check", help="testa a conexão com o MT5 e os ativos do config")
     ck.add_argument("--order-test", metavar="SIMBOLO", nargs="?", const="WIN$AUTO",

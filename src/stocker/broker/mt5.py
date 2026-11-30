@@ -134,6 +134,12 @@ class MT5Broker(Broker):
         df["volume"] = df["real_volume"].where(df["real_volume"] > 0, df["tick_volume"])
         return df.set_index("time")[["open", "high", "low", "close", "volume"]]
 
+    def max_bars(self) -> int:
+        """Quantas barras fechadas dá para pedir de uma vez: o terminal recusa pedidos
+        que passem de "Máx. barras no gráfico" (maxbars)."""
+        info = self.mt5.terminal_info()
+        return max(int(getattr(info, "maxbars", 100_000)) - 2, 1000)
+
     def tick(self, symbol: str, wait_seconds: float = 3.0):
         """Última cotação. Logo depois de entrar no Market Watch o ativo pode ainda não
         ter recebido nenhum tick: espera um pouco antes de desistir."""

@@ -31,6 +31,16 @@
 - Histórico disponível: `WIN$N` em M5 desde 05/2023 (limite de 99.999 barras do
   terminal); diário (WIN e PETR4) desde 11/2021. Séries contínuas: `WIN$`, `WIN$D`, `WIN$N`.
 
+## Dados para backtest (30/11/2026)
+- `stocker export` baixa o histórico do MT5 para CSV (substitui o item 3 abaixo).
+- Exportados `WIN$` M5 (99.998 barras, 05/2023 a 11/2026) e PETR4 D1 (1.247 barras,
+  11/2021 a 11/2026) em `dados/` (fora do git).
+- Primeiro backtest com os parâmetros padrão: `opening_range` no WIN deu R$ 3.209,60 em
+  513 operações (acerto 39%, drawdown R$ 2.683,20); `rsi2` na PETR4 deu R$ -1.265,00 em
+  32 operações. Nenhum dos dois é bom o bastante: falta o item 2.
+- Git no Windows: o do GitHub Desktop (`%LOCALAPPDATA%\GitHubDesktop\app-*\resources\app\git\cmd`),
+  fora do PATH.
+
 ## Próximos passos
 (A lista abaixo foi escrita para o caminho A; os itens 3 e 4, de Profit/NTSL, deixam de
 valer, e os dados históricos passam a vir do próprio MT5.)

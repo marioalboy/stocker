@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from stocker.broker import AccountInfo, Broker, OrderResult, Side, SymbolSpec
+from stocker.broker import AccountInfo, Broker, Deal, OrderResult, Side, SymbolSpec
 
 
 class FakeBroker(Broker):
@@ -15,6 +15,7 @@ class FakeBroker(Broker):
         self.equity = equity
         self.positions: dict[str, float] = {}
         self.orders: list[dict] = []
+        self.deal_log: list[Deal] = []
         self.connected = False
 
     def connect(self):
@@ -46,9 +47,17 @@ class FakeBroker(Broker):
 
     def market_order(self, symbol, side, volume, sl=None, tp=None, comment=""):
         sign = 1 if side is Side.BUY else -1
-        self.positions[symbol] = self.positions.get(symbol, 0.0) + sign * volume
+        before = self.positions.get(symbol, 0.0)
+        self.positions[symbol] = before + sign * volume
+        price = self.last_price(symbol, side)
         self.orders.append(dict(symbol=symbol, side=side, volume=volume, sl=sl, tp=tp))
-        return OrderResult(len(self.orders), self.last_price(symbol, side), volume)
+        when = self.bars[symbol].index[self.cursor[symbol] - 1]
+        self.deal_log.append(Deal(when, symbol, side, volume, price,
+                                  is_exit=before != 0 and (before > 0) != (sign > 0)))
+        return OrderResult(len(self.orders), price, volume)
+
+    def deals(self, symbol, since):
+        return [d for d in self.deal_log if d.symbol == symbol and d.time >= since]
 
 
 def make_bars(closes, start="2026-11-27 10:00", freq="5min") -> pd.DataFrame:

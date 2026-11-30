@@ -185,6 +185,31 @@ CDI sobre a garantia com IR médio de 17,5%, se a Clear aceitar Tesouro como gar
   rodar o backtest e comparar entradas/saídas com o log (`logs/stocker.log`).
 - O WINZ26 vence em dezembro; a rolagem automática para o WING27 entra no teste.
 
+## Stock picking por notícias, direto na demo (30/11/2026)
+Decisão: não ligar o robô do WIN antes de ter uma estratégia realmente vencedora, e testar
+uma nova ideia: day trade de ações líquidas guiado por notícias e pela tendência inicial
+do dia. Sem backtest (as notícias do passado não são reproduzíveis); avaliação na demo.
+
+- Regras fixadas antes do teste (`src/stocker/picking/rules.py`): notícias desde o
+  fechamento anterior (Google Notícias + fatos relevantes/comunicados da CVM) às 09:40,
+  classificadas pelo Claude (`claude-opus-5-5`); faixa 10:00–10:15; compra no fechamento
+  M5 acima da máxima da faixa e do fechamento anterior, até 12:00, só com notícia
+  positiva de relevância media/alta; stop na mínima da faixa (até 3%); 2 posições de até
+  R$ 5 mil em lotes de 100; zera 16:30; parada do dia em R$ 300.
+- Universo: PETR4 ITUB4 BBAS3 BBDC4 B3SA3 SBSP3 EQTL3 ABEV3 MGLU3 RENT3 VBBR3 ITSA4
+  GGBR4 UGPA3 BBSE3 (as mais líquidas abaixo de ~R$ 50; VALE3, BPAC11, PRIO3 e SUZB3
+  ficam de fora porque um lote de 100 passa de R$ 5 mil).
+- Diário em `diario/`: cada rompimento é registrado, comprado ou não, com resultado real e
+  simulado. A comparação "notícia positiva x sem notícia" sai dos mesmos dias.
+- Teste em dry-run com as barras reais de 30/11 (notícias forçadas a neutra): 9 das 15
+  ações romperam a faixa; 5 bateram no stop até 15h. Sinal de rompimento sozinho é comum
+  e fraco; a tese é que a notícia separa os bons.
+- Critério para chamar de vencedora (o mesmo de antes): depois de custos e IR, bater o
+  CDI; positiva na maioria dos meses; ≥100 operações antes de concluir. Quantas compras
+  por dia saem (notícia positiva + rompimento) só a demo vai dizer; o grupo "sem
+  notícia" acumula amostra mais rápido.
+- Falta: chave da API da Anthropic (`ANTHROPIC_API_KEY`) no Windows.
+
 ## Próximos passos
 (A lista abaixo foi escrita para o caminho A; os itens 3 e 4, de Profit/NTSL, deixam de
 valer, e os dados históricos passam a vir do próprio MT5.)
@@ -201,3 +226,4 @@ valer, e os dados históricos passam a vir do próprio MT5.)
 
 ## Do lado do usuário
 - Confirmar na página de custos o mínimo de minicontratos para isenção do MT5 (1 ou 5).
+- Criar a chave da API da Anthropic e gravá-la em `ANTHROPIC_API_KEY` (ver README).

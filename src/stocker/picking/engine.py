@@ -1,0 +1,379 @@
+"""Robô de stock picking (day trade, só compra) para a conta demo. Regras em rules.py."""
+
+from __future__ import annotations
+
+import logging
+import time as time_mod
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta
+from typing import Callable
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+
+from ..broker import Broker, BrokerError, LiveTradingBlocked, Side, SymbolSpec
+from ..config import Config
+from .classify import UNKNOWN, NewsClassifier, Verdict
+from .config import PickingConfig
+from .journal import Journal, parse_number
+from .journal import _fmt as fmt
+from .news import Stock, collect_news, previous_session_close
+from .rules import (RELEVANCE_RANK, is_breakout, lot_quantity, news_allows, opening_range,
+                    simulate_trade)
+
+log = logging.getLogger(__name__)
+
+BARS = 200  # o dia de hoje (~85 barras M5) e o fim do pregão anterior
+
+
+class PickingEngine:
+    def __init__(self, config: Config, pick: PickingConfig, broker: Broker,
+                 classifier: NewsClassifier | None = None,
+                 news_fetcher: Callable = collect_news,
+                 clock: Callable[[], datetime] | None = None,
+                 journal: Journal | None = None):
+        self.config = config
+        self.pick = pick
+        self.broker = broker
+        self.classifier = classifier
+        self.news_fetcher = news_fetcher
+        tz = ZoneInfo(config.session.timezone)
+        self.clock = clock or (lambda: datetime.now(tz))
+        self.journal = journal or Journal(pick.journal_dir)
+        self.stocks: list[Stock] = []
+        self.specs: dict[str, SymbolSpec] = {}
+        self.day: date | None = None
+        self.range_end = (datetime.combine(date.min, pick.open_time)
+                          + timedelta(minutes=pick.range_minutes)).time()
+
+    @property
+    def dry_run(self) -> bool:
+        return self.config.dry_run
+
+    # -- preparação -------------------------------------------------------------------
+
+    def setup(self) -> None:
+        self.broker.connect()
+        account = self.broker.account()
+        if not account.is_demo and not self.config.live_unlocked:
+            self.broker.shutdown()
+            raise LiveTradingBlocked(
+                f"conta {account.login} é REAL; o robô está travado para conta demo")
+        for stock in self.pick.stocks:
+            try:
+                self.specs[stock.ticker] = self.broker.symbol_spec(stock.ticker)
+                self.stocks.append(stock)
+            except BrokerError as exc:
+                log.warning("%s fora do universo: %s", stock.ticker, exc)
+        log.info("stock picking com %d ações: %s", len(self.stocks),
+                 " ".join(s.ticker for s in self.stocks))
+
+    def _new_day(self, day: date) -> None:
+        self.day = day
+        self.verdicts: dict[str, Verdict] = {}
+        self.news_done = False
+        self.signaled: set[str] = set()
+        self.bought: dict[str, dict] = {}
+        self.closed: set[str] = set()
+        self.last_bar: dict[str, pd.Timestamp] = {}
+        self.flattened = False
+        self.reported = self.journal.results_done(day)
+        self.halted: str | None = None
+        self.start_equity = self.broker.account().equity
+        self.seq = 0
+        for row in self.journal.signals_of(day):  # robô reiniciado no meio do dia
+            self.signaled.add(row["ticker"])
+            self.seq = max(self.seq, int(row["id"].split("-")[1]))
+            if row["acao"] == "compra":
+                self.bought[row["ticker"]] = row
+        log.info("dia %s: patrimônio inicial %.2f%s", day, self.start_equity,
+                 f", {len(self.signaled)} sinais já registrados" if self.signaled else "")
+
+    # -- ciclo ------------------------------------------------------------------------
+
+    def step(self) -> None:
+        now = self.clock()
+        if self.day != now.date():
+            self._new_day(now.date())
+        if now.weekday() >= 5:
+            return
+        t = now.time()
+        if not self.news_done and self.pick.news_time <= t < self.pick.entry_end:
+            self._load_news()
+        if t >= self.pick.flatten_at:
+            if not self.flattened:
+                self._flatten("zeragem")
+                self.flattened = True
+            if not self.reported:
+                self._report()
+                self.reported = True
+            return
+        if t < self.range_end:
+            return
+        self._check_loss()
+        self._scan()
+
+    def run(self, poll_seconds: float = 5.0) -> None:
+        self.setup()
+        log.info("stock picking rodando (%s); Ctrl+C para parar",
+                 "dry-run" if self.dry_run else "enviando ordens")
+        try:
+            while True:
+                try:
+                    self.step()
+                except LiveTradingBlocked:
+                    raise
+                except BrokerError as exc:
+                    log.error("%s", exc)
+                time_mod.sleep(poll_seconds)
+        except KeyboardInterrupt:
+            log.info("interrompido pelo usuário; posições abertas foram mantidas "
+                     "(zere com `stocker flatten` se precisar)")
+        finally:
+            self.broker.shutdown()
+
+    # -- notícias ---------------------------------------------------------------------
+
+    def _load_news(self) -> None:
+        self.news_done = True
+        cached = self.journal.load_verdicts(self.day)
+        if cached:
+            self.verdicts = {k: Verdict.from_dict(v) for k, v in cached.items()}
+            log.info("notícias de hoje já classificadas (cache): %s", self._news_summary())
+            return
+        since = previous_session_close(self.day)
+        log.info("buscando notícias desde %s e classificando com %s...",
+                 f"{since:%d/%m %H:%M}", self.pick.model)
+        news, _errors = self.news_fetcher(self.stocks, since)
+        try:
+            classifier = self.classifier or NewsClassifier(model=self.pick.model,
+                                                           effort=self.pick.effort)
+        except Exception as exc:  # sem credencial da API, por exemplo
+            log.error("classificador indisponível: %s", exc)
+            classifier = None
+
+        def classify(stock: Stock) -> Verdict:
+            if classifier is None:
+                return Verdict(UNKNOWN, "baixa", "classificador indisponível")
+            return classifier.classify(stock, news[stock.ticker], self.day)
+
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            verdicts = dict(zip((s.ticker for s in self.stocks), pool.map(classify, self.stocks)))
+        self.verdicts = verdicts
+        for stock in self.stocks:
+            v, items = verdicts[stock.ticker], news[stock.ticker]
+            self.journal.news(dict(
+                data=self.day.isoformat(), ticker=stock.ticker, noticia=v.sentiment,
+                relevancia=v.relevance, motivo=v.reason, n_noticias=len(items),
+                manchetes=" | ".join(f"{i.source}: {i.title}" for i in items)[:2000]))
+        if all(v.sentiment != UNKNOWN for v in verdicts.values()):
+            self.journal.save_verdicts(self.day, {k: v.as_dict() for k, v in verdicts.items()})
+        else:
+            log.warning("houve classificações indefinidas (ver diario/noticias.csv); "
+                        "reiniciar o robô tenta de novo")
+        log.info("notícias: %s", self._news_summary())
+
+    def _news_summary(self) -> str:
+        parts = [f"{t} {v.sentiment}/{v.relevance}" for t, v in self.verdicts.items()
+                 if v.sentiment != "neutra" or v.relevance != "baixa"]
+        return ", ".join(parts) or "nenhuma notícia relevante"
+
+    # -- risco e posições -------------------------------------------------------------
+
+    def _open_count(self) -> int:
+        return sum(1 for t in self.bought if t not in self.closed)
+
+    def _check_loss(self) -> None:
+        if self.halted or self.dry_run:
+            return
+        loss = self.start_equity - self.broker.account().equity
+        if loss >= self.pick.max_daily_loss:
+            self.halted = f"perda no dia de R$ {loss:.2f} (limite R$ {self.pick.max_daily_loss:.2f})"
+            log.warning("parada do dia: %s; zerando", self.halted)
+            self._flatten("parada do dia")
+
+    def _refresh_position(self, ticker: str, today: pd.DataFrame) -> None:
+        """Marca como encerrada a compra que saiu no stop."""
+        if ticker not in self.bought or ticker in self.closed:
+            return
+        row = self.bought[ticker]
+        if self.dry_run:
+            signal_bar = pd.Timestamp(f"{row['data']} {row['hora']}")
+            after = today[today.index > signal_bar]
+            if not after.empty and after["low"].min() <= parse_number(row["stop"]):
+                self.closed.add(ticker)
+                log.info("[SIMULADO] %s saiu no stop %s", ticker, row["stop"])
+        elif self.broker.position(ticker) <= 0:
+            self.closed.add(ticker)
+            log.info("%s: posição encerrada (stop)", ticker)
+
+    def _flatten(self, reason: str) -> None:
+        for ticker in list(self.bought):
+            if ticker in self.closed:
+                continue
+            try:
+                if not self.dry_run:
+                    qty = self.broker.position(ticker)
+                    if qty > 0:
+                        res = self.broker.market_order(ticker, Side.SELL, qty,
+                                                       comment=f"stocker {reason}")
+                        log.info("[ORDEM] %s venda %g a %.2f (%s)", ticker, qty, res.price, reason)
+                else:
+                    log.info("[SIMULADO] %s zerado (%s)", ticker, reason)
+                self.closed.add(ticker)
+            except BrokerError as exc:
+                log.error("%s: falha ao zerar: %s. Zere manualmente!", ticker, exc)
+
+    # -- sinais -----------------------------------------------------------------------
+
+    def _today(self, ticker: str) -> tuple[pd.DataFrame, float | None]:
+        bars = self.broker.closed_bars(ticker, self.pick.timeframe, BARS)
+        day = pd.Timestamp(self.day)
+        days = bars.index.normalize()
+        before = bars[days < day]
+        return bars[days == day], (float(before["close"].iloc[-1]) if len(before) else None)
+
+    def _scan(self) -> None:
+        candidates = []
+        for stock in self.stocks:
+            ticker = stock.ticker
+            try:
+                today, prev_close = self._today(ticker)
+            except BrokerError as exc:
+                log.debug("%s: %s", ticker, exc)
+                continue
+            if today.empty:
+                continue
+            last = today.index[-1]
+            seen = self.last_bar.get(ticker)
+            if seen is not None and last <= seen:
+                continue
+            self.last_bar[ticker] = last
+            self._refresh_position(ticker, today)
+            if ticker in self.signaled:
+                continue
+            orr = opening_range(today, self.pick.open_time, self.pick.range_minutes)
+            if orr is None:
+                continue
+            fresh = today[(today.index >= orr.end) & (today.index.time < self.pick.entry_end)]
+            if seen is not None:
+                fresh = fresh[fresh.index > seen]
+            for t, bar in fresh.iterrows():
+                if is_breakout(float(bar["close"]), orr, prev_close):
+                    candidates.append((stock, t, float(bar["close"]), orr, prev_close, t != last))
+                    break
+
+        def priority(c):
+            v = self._verdict(c[0].ticker)
+            ok = news_allows(v.sentiment, v.relevance, self.pick.min_relevance)
+            return (not ok, -RELEVANCE_RANK.get(v.relevance, 0), -(c[2] / c[3].high))
+
+        for cand in sorted(candidates, key=priority):
+            self._handle_signal(*cand)
+
+    def _verdict(self, ticker: str) -> Verdict:
+        return self.verdicts.get(ticker, Verdict(UNKNOWN, "baixa", "notícias não carregadas"))
+
+    def _handle_signal(self, stock: Stock, bar_time: pd.Timestamp, close: float, orr,
+                       prev_close: float | None, stale: bool) -> None:
+        ticker, v, spec = stock.ticker, self._verdict(stock.ticker), self.specs[stock.ticker]
+        self.signaled.add(ticker)
+        self.seq += 1
+        qty = lot_quantity(close, self.pick.budget_per_position, spec.volume_step)
+        stop = spec.round_price(orr.low)
+        row = dict(id=f"{self.day:%Y%m%d}-{self.seq:02d}", data=self.day.isoformat(),
+                   hora=f"{bar_time:%H:%M}", ticker=ticker, noticia=v.sentiment,
+                   relevancia=v.relevance, preco_sinal=close, faixa_max=orr.high,
+                   faixa_min=orr.low, fech_anterior=prev_close, qtd=qty, stop=stop)
+
+        if not news_allows(v.sentiment, v.relevance, self.pick.min_relevance):
+            reason = f"notícia {v.sentiment}/{v.relevance}"
+        elif stale:
+            reason = "sinal antigo (robô fora do ar no fechamento da barra)"
+        elif self.halted:
+            reason = self.halted
+        elif self._open_count() >= self.pick.max_positions:
+            reason = f"limite de {self.pick.max_positions} posições"
+        elif (close - orr.low) / close > self.pick.max_stop_pct:
+            reason = f"stop a {(close - orr.low) / close:.1%} do preço"
+        elif qty < spec.volume_min:
+            reason = f"um lote passa de R$ {self.pick.budget_per_position:,.0f}"
+        else:
+            reason = None
+        if reason is None:
+            try:
+                if self.dry_run:
+                    price, order = self.broker.last_price(ticker, Side.BUY), "simulada"
+                else:
+                    res = self.broker.market_order(ticker, Side.BUY, qty, sl=stop,
+                                                   comment="stocker picking")
+                    price, order = res.price, res.order_id
+                row.update(acao="compra", motivo="notícia positiva + rompimento",
+                           preco_entrada=price, ordem=order)
+                # mesmo formato das linhas lidas do diário ao reiniciar
+                self.bought[ticker] = {k: fmt(x) for k, x in row.items()}
+                log.info("%s %s compra %d a %.2f, stop %.2f | %s/%s: %s",
+                         "[SIMULADO]" if self.dry_run else "[ORDEM]", ticker, qty, price, stop,
+                         v.sentiment, v.relevance, v.reason)
+            except BrokerError as exc:
+                reason = f"ordem recusada: {exc}"
+        if reason is not None:
+            row.update(acao="registro", motivo=reason)
+            log.info("sinal %s %s a %.2f não comprado: %s", ticker, f"{bar_time:%H:%M}", close,
+                     reason)
+        self.journal.signal(row)
+
+    # -- fim do dia -------------------------------------------------------------------
+
+    def _report(self) -> None:
+        rows = self.journal.signals_of(self.day)
+        total_sim = total_real = 0.0
+        for row in rows:
+            ticker = row["ticker"]
+            out = {k: row[k] for k in ("id", "data", "ticker", "noticia", "relevancia", "acao")}
+            spec = self.specs.get(ticker)
+            qty = int(float(row["qtd"] or 0)) or int(spec.volume_step if spec else 100)
+            out["qtd"] = qty
+            signal_bar = pd.Timestamp(f"{row['data']} {row['hora']}")
+            try:
+                today, _ = self._today(ticker)
+                sim = simulate_trade(today, signal_bar, parse_number(row["stop"]),
+                                     self.pick.flatten_at)
+            except BrokerError as exc:
+                log.error("%s: sem barras para o resultado simulado: %s", ticker, exc)
+                sim = None
+            if sim:
+                entry, ex = sim
+                out.update(entrada_sim=entry, saida_sim=ex.price, hora_saida_sim=f"{ex.time:%H:%M}",
+                           motivo_saida_sim=ex.reason, resultado_sim=(ex.price - entry) * qty)
+                if row["acao"] == "compra":
+                    total_sim += (ex.price - entry) * qty
+            if row["acao"] == "compra" and not self.dry_run:
+                real = self._real_result(ticker, signal_bar)
+                if real:
+                    out.update(real)
+                    total_real += real["resultado_real"]
+            self.journal.result(out)
+        bought = sum(r["acao"] == "compra" for r in rows)
+        log.info("fim do dia: %d sinais, %d compras; resultado das compras: simulado R$ %.2f%s",
+                 len(rows), bought, total_sim,
+                 "" if self.dry_run else f", real R$ {total_real:.2f}")
+
+    def _real_result(self, ticker: str, since: pd.Timestamp) -> dict | None:
+        try:
+            deals = self.broker.deals(ticker, since)
+        except (BrokerError, NotImplementedError) as exc:
+            log.error("%s: sem histórico de negócios: %s", ticker, exc)
+            return None
+        buys = [d for d in deals if d.side is Side.BUY and not d.is_exit]
+        sells = [d for d in deals if d.side is Side.SELL and d.is_exit]
+        if not buys or not sells:
+            return None
+        qty_in = sum(d.volume for d in buys)
+        qty_out = sum(d.volume for d in sells)
+        entry = sum(d.price * d.volume for d in buys) / qty_in
+        exit_ = sum(d.price * d.volume for d in sells) / qty_out
+        return dict(entrada_real=entry, saida_real=exit_,
+                    hora_saida_real=f"{sells[-1].time:%H:%M}",
+                    motivo_saida_real="stop" if any(d.by_stop for d in sells) else "zeragem",
+                    resultado_real=(exit_ - entry) * min(qty_in, qty_out))

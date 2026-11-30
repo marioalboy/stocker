@@ -58,6 +58,19 @@ class OrderResult:
     comment: str = ""
 
 
+@dataclass(frozen=True)
+class Deal:
+    """Negócio executado (histórico da conta)."""
+
+    time: pd.Timestamp  # horário do servidor
+    symbol: str
+    side: Side
+    volume: float
+    price: float
+    is_exit: bool  # fecha (ou reduz) posição
+    by_stop: bool = False  # executado pelo stop (sl) da posição
+
+
 class Broker(ABC):
     @abstractmethod
     def connect(self) -> None: ...
@@ -85,6 +98,10 @@ class Broker(ABC):
 
     def open_positions(self) -> dict[str, float]:
         """Posição líquida de cada ativo com posição aberta na conta."""
+        raise NotImplementedError
+
+    def deals(self, symbol: str, since: pd.Timestamp) -> list[Deal]:
+        """Negócios do ativo a partir de `since` (horário do servidor), em ordem."""
         raise NotImplementedError
 
     @abstractmethod

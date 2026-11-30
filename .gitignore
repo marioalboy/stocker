@@ -15,4 +15,5 @@ config/config.yaml
 logs/
 data/
 dados/
+diario/
 *.log

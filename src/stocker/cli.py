@@ -1,4 +1,5 @@
-"""Linha de comando: `stocker run`, `backtest`, `optimize`, `export`, `flatten` e `check`."""
+"""Linha de comando: `stocker run`, `picking`, `noticias`, `backtest`, `optimize`, `export`,
+`flatten` e `check`."""
 
 from __future__ import annotations
 
@@ -350,6 +351,54 @@ def cmd_export(args) -> int:
     return 0
 
 
+def _load_picking(path: str):
+    from .picking.config import load_picking, parse_picking
+
+    return load_picking(path) if Path(path).exists() else parse_picking({})
+
+
+def cmd_picking(args) -> int:
+    from .broker.mt5 import MT5Broker
+    from .picking.engine import PickingEngine
+
+    config, pick = _load_picking(args.config)
+    broker = MT5Broker(config.mt5, allow_live=config.live_unlocked)
+    PickingEngine(config, pick, broker).run(poll_seconds=args.poll)
+    return 0
+
+
+def cmd_news(args) -> int:
+    """Busca e classifica as notícias agora, sem MT5 e sem ordens (teste da chave da API)."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from .picking.classify import NewsClassifier
+    from .picking.news import collect_news, previous_session_close
+
+    config, pick = _load_picking(args.config)
+    stocks = [s for s in pick.stocks if not args.ticker or s.ticker in args.ticker]
+    if not stocks:
+        print("nenhuma ação do universo com esses tickers", file=sys.stderr)
+        return 2
+    today = datetime.now(ZoneInfo(config.session.timezone)).date()
+    since = previous_session_close(today)
+    print(f"notícias desde {since:%d/%m %H:%M} de {len(stocks)} ações...")
+    news, errors = collect_news(stocks, since)
+    for e in errors:
+        print(f"aviso: {e}")
+    classifier = NewsClassifier(model=pick.model, effort=pick.effort) if not args.no_ai else None
+    for stock in stocks:
+        items = news[stock.ticker]
+        print(f"\n== {stock.ticker} ({stock.name}): {len(items)} notícias")
+        for it in items[: args.show]:
+            when = f"{it.published:%d/%m}" if it.date_only else f"{it.published:%d/%m %H:%M}"
+            print(f"   [{when}] {it.source}: {it.title}")
+        if classifier:
+            v = classifier.classify(stock, items, today)
+            print(f"   -> {v.sentiment}/{v.relevance}: {v.reason}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="stocker")
     parser.add_argument("-c", "--config", default="config/config.yaml")
@@ -407,6 +456,17 @@ def main(argv: list[str] | None = None) -> int:
     ex.add_argument("--start", type=date.fromisoformat, help="data inicial, AAAA-MM-DD")
     ex.add_argument("--end", type=date.fromisoformat, help="data final (inclusive), AAAA-MM-DD")
     ex.set_defaults(func=cmd_export)
+
+    pk = sub.add_parser("picking", help="robô de stock picking por notícias (day trade, "
+                                         "só compra)")
+    pk.add_argument("--poll", type=float, default=5.0, help="segundos entre ciclos")
+    pk.set_defaults(func=cmd_picking)
+
+    nw = sub.add_parser("noticias", help="busca e classifica as notícias de hoje (sem ordens)")
+    nw.add_argument("ticker", nargs="*", help="só estas ações (padrão: o universo todo)")
+    nw.add_argument("--no-ai", action="store_true", help="só lista as notícias, sem o Claude")
+    nw.add_argument("--show", type=int, default=8, help="manchetes mostradas por ação")
+    nw.set_defaults(func=cmd_news)
 
     ck = sub.add_parser("check", help="testa a conexão com o MT5 e os ativos do config")
     ck.add_argument("--order-test", metavar="SIMBOLO", nargs="?", const="WIN$AUTO",

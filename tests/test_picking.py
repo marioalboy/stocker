@@ -1,0 +1,291 @@
+import io
+import json
+import zipfile
+from datetime import date, datetime, time, timedelta
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+import pytest
+
+from stocker.config import Config
+from stocker.picking.classify import NO_NEWS, UNKNOWN, NewsClassifier, Verdict, build_prompt
+from stocker.picking.config import PickingConfig, parse_picking
+from stocker.picking.engine import PickingEngine
+from stocker.picking.journal import Journal
+from stocker.picking.news import (NewsItem, Stock, parse_cvm_ipe, parse_google_rss,
+                                  previous_session_close)
+from stocker.picking.rules import (OpeningRange, is_breakout, lot_quantity, news_allows,
+                                   opening_range, simulate_trade)
+
+from fakes import FakeBroker
+
+TZ = ZoneInfo("America/Sao_Paulo")
+DAY = date(2026, 12, 1)  # terça
+
+
+# -- notícias -----------------------------------------------------------------------
+
+RSS = b"""<?xml version="1.0" encoding="UTF-8"?><rss><channel>
+<item><title>Petrobras (PETR4) anuncia recompra - Money Times</title>
+<link>https://x/1</link><pubDate>Tue, 01 Dec 2026 11:30:00 GMT</pubDate>
+<source url="https://moneytimes.com.br">Money Times</source></item>
+<item><title>Noticia velha - InfoMoney</title><link>https://x/2</link>
+<pubDate>Fri, 27 Nov 2026 12:00:00 GMT</pubDate><source url="https://i">InfoMoney</source></item>
+</channel></rss>"""
+
+
+def test_parse_google_rss_filters_old_and_strips_source():
+    since = previous_session_close(DAY)  # 30/11 17:00
+    items = parse_google_rss(RSS, "PETR4", since)
+    assert len(items) == 1
+    assert items[0].title == "Petrobras (PETR4) anuncia recompra"
+    assert items[0].source == "Money Times"
+    assert items[0].published == datetime(2026, 12, 1, 8, 30, tzinfo=TZ)
+
+
+def test_previous_session_close_skips_weekend():
+    assert previous_session_close(date(2026, 11, 30)) == datetime(2026, 11, 27, 17, 0, tzinfo=TZ)
+
+
+def _ipe_zip(rows):
+    header = ("CNPJ_Companhia;Nome_Companhia;Codigo_CVM;Data_Referencia;Categoria;Tipo;Especie;"
+              "Assunto;Data_Entrega;Tipo_Apresentacao;Protocolo_Entrega;Versao;Link_Download\r\n")
+    body = "".join(
+        f"x;{n};{code};{d};{cat};;;{subj};{d};AP;p;1;https://rad/{code}\r\n"
+        for n, code, cat, subj, d in rows)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("ipe_cia_aberta_2026.csv", (header + body).encode("latin-1"))
+    return buf.getvalue()
+
+
+def test_parse_cvm_ipe_keeps_recent_material_facts_of_the_universe():
+    data = _ipe_zip([
+        ("PETRÓLEO", 9512, "Fato Relevante", "Aquisição de ativos", "2026-11-30"),
+        ("PETRÓLEO", 9512, "Assembleia", "AGE", "2026-11-30"),
+        ("PETRÓLEO", 9512, "Fato Relevante", "Antigo", "2026-11-20"),
+        ("OUTRA", 1, "Fato Relevante", "Não é do universo", "2026-11-30"),
+    ])
+    items = parse_cvm_ipe(data, [Stock("PETR4", "Petrobras", 9512)], date(2026, 11, 30))
+    assert [i.title for i in items] == ["Fato Relevante: Aquisição de ativos"]
+    assert items[0].date_only and items[0].source == "CVM"
+
+
+# -- classificação ------------------------------------------------------------------
+
+class FakeClient:
+    def __init__(self, text=None, stop_reason="end_turn"):
+        self.calls = []
+        self.text, self.stop_reason = text, stop_reason
+        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self._create))
+
+    def _create(self, **kw):
+        self.calls.append(kw)
+        content = [SimpleNamespace(type="text", text=self.text)] if self.text else []
+        return SimpleNamespace(stop_reason=self.stop_reason, content=content)
+
+
+STOCK = Stock("PETR4", "Petrobras", 9512)
+ITEM = NewsItem("PETR4", "Money Times", "Petrobras anuncia recompra",
+                datetime(2026, 12, 1, 8, 30, tzinfo=TZ))
+
+
+def test_classifier_parses_structured_answer():
+    client = FakeClient(json.dumps({"sentimento": "positiva", "relevancia": "alta",
+                                    "motivo": "Recompra relevante."}))
+    v = NewsClassifier(client=client).classify(STOCK, [ITEM], DAY)
+    assert v == Verdict("positiva", "alta", "Recompra relevante.")
+    kw = client.calls[0]
+    assert kw["model"] == "claude-opus-5-5"
+    assert kw["output_config"]["format"]["type"] == "json_schema"
+    assert "Petrobras anuncia recompra" in kw["messages"][0]["content"]
+
+
+def test_classifier_without_news_does_not_call_api():
+    client = FakeClient("{}")
+    assert NewsClassifier(client=client).classify(STOCK, [], DAY) == NO_NEWS
+    assert client.calls == []
+
+
+@pytest.mark.parametrize("client", [FakeClient(None, stop_reason="refusal"),
+                                    FakeClient("não é json"),
+                                    FakeClient(json.dumps({"sentimento": "ótima",
+                                                           "relevancia": "alta", "motivo": ""}))])
+def test_classifier_bad_answers_become_unknown(client):
+    assert NewsClassifier(client=client).classify(STOCK, [ITEM], DAY).sentiment == UNKNOWN
+
+
+def test_prompt_marks_cvm_items_by_delivery_date():
+    cvm = NewsItem("PETR4", "CVM", "Fato Relevante: X", datetime(2026, 11, 30, tzinfo=TZ),
+                   date_only=True)
+    assert "entregue à CVM em 30/11" in build_prompt(STOCK, [cvm], DAY)
+
+
+# -- regras -------------------------------------------------------------------------
+
+def _bars(day, closes, start="10:00", prev=None):
+    """Barras M5 com abertura = fechamento anterior e sombras de 0,05."""
+    idx = pd.date_range(f"{day} {start}", periods=len(closes), freq="5min")
+    c = pd.Series(closes, index=idx, dtype=float)
+    o = c.shift(1).fillna(prev if prev is not None else c.iloc[0])
+    return pd.DataFrame({"open": o, "high": pd.concat([o, c], axis=1).max(axis=1) + 0.05,
+                         "low": pd.concat([o, c], axis=1).min(axis=1) - 0.05,
+                         "close": c, "volume": 1000.0})
+
+
+def test_opening_range_waits_for_last_bar_of_range():
+    bars = _bars(DAY, [20.0, 20.1, 20.0, 20.4])
+    assert opening_range(bars.iloc[:2], time(10), 15) is None
+    orr = opening_range(bars, time(10), 15)
+    assert (orr.high, orr.low) == (pytest.approx(20.15), pytest.approx(19.95))
+    assert orr.end == pd.Timestamp(f"{DAY} 10:15")
+
+
+def test_breakout_needs_range_high_and_previous_close():
+    orr = OpeningRange(20.15, 19.95, 20.0, 0, pd.Timestamp(f"{DAY} 10:15"))
+    assert is_breakout(20.4, orr, prev_close=20.0)
+    assert not is_breakout(20.4, orr, prev_close=21.0)  # dia ainda abaixo do fechamento
+    assert not is_breakout(20.1, orr, prev_close=19.0)
+
+
+def test_lot_quantity_and_news_filter():
+    assert lot_quantity(16.9, 5000, 100) == 200
+    assert lot_quantity(42.1, 5000, 100) == 100
+    assert lot_quantity(57.0, 5000, 100) == 0
+    assert news_allows("positiva", "media", "media")
+    assert not news_allows("positiva", "baixa", "media")
+    assert not news_allows("neutra", "alta", "media")
+
+
+def test_simulate_trade_stop_with_gap_fills_at_open():
+    bars = _bars(DAY, [20.0, 20.1, 20.0, 20.4, 20.5, 19.0])
+    entry, ex = simulate_trade(bars, pd.Timestamp(f"{DAY} 10:15"), stop=19.95,
+                               flatten_at=time(16, 30))
+    assert entry == pytest.approx(20.4)  # abertura da barra seguinte ao sinal
+    assert ex.reason == "stop" and ex.price == pytest.approx(19.95)
+
+
+def test_simulate_trade_flattens():
+    closes = [20.0] * 3 + [20.4 + 0.01 * i for i in range(80)]  # até 16:55
+    bars = _bars(DAY, closes)
+    entry, ex = simulate_trade(bars, pd.Timestamp(f"{DAY} 10:15"), 19.95, time(16, 30))
+    assert ex.reason == "zeragem" and ex.time == pd.Timestamp(f"{DAY} 16:30")
+
+
+def test_config_defaults_and_overrides():
+    base, pick = parse_picking({"dry_run": False, "stock_picking": {
+        "entry_end": "11:30", "stocks": [{"ticker": "ABEV3", "name": "Ambev", "cvm_code": 23264}]}})
+    assert not base.dry_run
+    assert pick.entry_end == time(11, 30) and pick.max_positions == 2
+    assert [s.ticker for s in pick.stocks] == ["ABEV3"]
+    with pytest.raises(ValueError):
+        PickingConfig(entry_end=time(9, 30))
+
+
+# -- robô ---------------------------------------------------------------------------
+
+def _stock_day(breakout_at: int, prev_close=20.0):
+    """Faixa 20,0-20,1; rompe (20,4) na barra `breakout_at` (3 = 10:15) e sobe 0,01 por barra."""
+    prev = _bars(DAY - timedelta(days=1), [prev_close] * 4, start="16:40")
+    closes = [20.0, 20.1, 20.0] + [20.05] * (breakout_at - 3)
+    closes += [20.4 + 0.01 * i for i in range(84 - len(closes))]
+    return pd.concat([prev, _bars(DAY, closes, prev=prev_close)])
+
+
+class FakeClassifier:
+    def __init__(self, verdicts):
+        self.verdicts = verdicts
+
+    def classify(self, stock, items, today):
+        return self.verdicts[stock.ticker]
+
+
+def _engine(tmp_path, broker, verdicts, dry_run=False, **pick_kw):
+    stocks = tuple(Stock(t, t) for t in broker.bars)
+    pick = PickingConfig(stocks=stocks, journal_dir=str(tmp_path), **pick_kw)
+    clock = {"now": datetime(2026, 12, 1, 9, 0, tzinfo=TZ)}
+    eng = PickingEngine(Config(dry_run=dry_run), pick, broker,
+                        classifier=FakeClassifier(verdicts),
+                        news_fetcher=lambda stocks, since: ({s.ticker: [] for s in stocks}, []),
+                        clock=lambda: clock["now"])
+    return eng, clock
+
+
+def _run_until(eng, broker, clock, until: time, step=timedelta(minutes=5)):
+    while clock["now"].time() < until:
+        naive = clock["now"].replace(tzinfo=None)
+        for s, df in broker.bars.items():  # barras fechadas até agora
+            broker.cursor[s] = int((df.index + timedelta(minutes=5) <= naive).sum())
+        eng.step()
+        clock["now"] += step
+
+
+POS = Verdict("positiva", "alta", "boa notícia")
+NEU = Verdict("neutra", "baixa", "sem notícias")
+
+
+def test_full_day_buys_only_positive_news_within_limits(tmp_path):
+    broker = FakeBroker({"AAAA3": _stock_day(4), "BBBB3": _stock_day(3), "CCCC3": _stock_day(5)})
+    eng, clock = _engine(tmp_path, broker, {"AAAA3": POS, "BBBB3": NEU, "CCCC3": POS},
+                         max_positions=1)
+    eng.setup()
+    clock["now"] = clock["now"].replace(minute=0, second=10)
+    _run_until(eng, broker, clock, time(16, 40))
+
+    assert [(o["symbol"], o["side"].value, o["volume"]) for o in broker.orders] == [
+        ("AAAA3", "buy", 200), ("AAAA3", "sell", 200)]
+    assert broker.orders[0]["sl"] == pytest.approx(19.95)
+    assert broker.positions["AAAA3"] == 0
+
+    sig = pd.read_csv(tmp_path / "sinais.csv", sep=";", decimal=",", encoding="utf-8-sig")
+    assert dict(zip(sig["ticker"], sig["acao"])) == {
+        "BBBB3": "registro", "AAAA3": "compra", "CCCC3": "registro"}
+    assert sig.set_index("ticker").loc["CCCC3", "motivo"] == "limite de 1 posições"
+    assert sig.set_index("ticker").loc["BBBB3", "motivo"] == "notícia neutra/baixa"
+
+    res = pd.read_csv(tmp_path / "resultados.csv", sep=";", decimal=",",
+                      encoding="utf-8-sig").set_index("ticker")
+    assert len(res) == 3
+    assert res.loc["AAAA3", "resultado_real"] > 0
+    assert res.loc["BBBB3", "motivo_saida_sim"] == "zeragem"
+    assert pd.isna(res.loc["BBBB3", "resultado_real"])  # só registrado
+    news = pd.read_csv(tmp_path / "noticias.csv", sep=";", encoding="utf-8-sig")
+    assert set(news["ticker"]) == {"AAAA3", "BBBB3", "CCCC3"}
+
+
+def test_restart_mid_day_does_not_repeat_signals(tmp_path):
+    broker = FakeBroker({"AAAA3": _stock_day(4)})
+    eng, clock = _engine(tmp_path, broker, {"AAAA3": POS})
+    eng.setup()
+    _run_until(eng, broker, clock, time(10, 40))
+    assert len(broker.orders) == 1
+
+    eng2, clock2 = _engine(tmp_path, broker, {"AAAA3": POS})
+    eng2.setup()
+    clock2["now"] = clock["now"]
+    _run_until(eng2, broker, clock2, time(16, 40))
+    assert [o["side"].value for o in broker.orders] == ["buy", "sell"]  # zerou, não recomprou
+
+
+def test_dry_run_sends_no_orders_and_detects_stop(tmp_path):
+    df = _stock_day(4)
+    df.loc[df.index > pd.Timestamp(f"{DAY} 11:00"), ["open", "high", "low", "close"]] = 19.0
+    broker = FakeBroker({"AAAA3": df})
+    eng, clock = _engine(tmp_path, broker, {"AAAA3": POS}, dry_run=True)
+    eng.setup()
+    _run_until(eng, broker, clock, time(16, 40))
+    assert broker.orders == []
+    assert "AAAA3" in eng.closed
+    res = pd.read_csv(tmp_path / "resultados.csv", sep=";", decimal=",", encoding="utf-8-sig")
+    assert res.loc[0, "motivo_saida_sim"] == "stop"
+    assert res.loc[0, "resultado_sim"] < 0
+
+
+def test_unknown_news_is_not_cached(tmp_path):
+    broker = FakeBroker({"AAAA3": _stock_day(4)})
+    eng, clock = _engine(tmp_path, broker, {"AAAA3": Verdict(UNKNOWN, "baixa", "erro")})
+    eng.setup()
+    _run_until(eng, broker, clock, time(10, 0))
+    assert Journal(tmp_path).load_verdicts(DAY) is None
+    assert broker.orders == []

@@ -142,6 +142,41 @@ otimistas: foram escolhidas olhando os mesmos dados).
 O primeiro argumento é o `symbol` como está no config (é de lá que vêm a estratégia e
 os parâmetros). Na Clear não há corretagem: o custo é emolumento da B3 + slippage.
 
+### Stock picking por notícias (`stocker picking`)
+
+Day trade de 15 ações líquidas, só compra, avaliado direto na demo (sem backtest: não há
+como reproduzir as notícias do passado). As regras são fixas e estão em
+`src/stocker/picking/rules.py`:
+
+1. Às 09:40, busca as notícias de cada ação desde o fechamento anterior (Google Notícias
+   e fatos relevantes / comunicados da CVM) e o Claude classifica cada uma em positiva,
+   negativa ou neutra, com relevância alta, media ou baixa.
+2. Faixa de abertura: 10:00–10:15. Sinal: primeira barra M5 que fecha acima da máxima da
+   faixa e acima do fechamento anterior, até 12:00.
+3. Compra só com notícia positiva de relevância media ou alta; stop na mínima da faixa
+   (máx. 3% do preço); até 2 posições de até R$ 5 mil (lotes de 100); zera às 16:30;
+   para no dia se perder R$ 300.
+4. Os sinais sem notícia boa são só registrados, com o resultado simulado, para comparar
+   no fim do teste se a notícia ajuda.
+
+O Claude precisa da chave da API da Anthropic na variável de ambiente `ANTHROPIC_API_KEY`
+(nunca em arquivo). Para gravá-la no Windows sem que ela apareça no histórico do
+PowerShell:
+
+```powershell
+[Environment]::SetEnvironmentVariable("ANTHROPIC_API_KEY", (Read-Host "chave"), "User")
+# feche e abra o PowerShell, depois:
+stocker noticias PETR4 ITUB4     # busca e classifica agora, sem MT5 e sem ordens
+stocker noticias --no-ai         # só lista as manchetes
+stocker picking                  # o robô (usa dry_run do config: false = ordens na demo)
+```
+
+O diário fica em `diario/` (CSV com `;` e vírgula decimal, abre no Excel): `noticias.csv`
+(classificação do dia), `sinais.csv` (cada rompimento, comprado ou não e por quê) e
+`resultados.csv` (resultado real e simulado de cada sinal, gravado após a zeragem).
+Reiniciar o robô no meio do dia não repete sinais nem chama a API de novo. Parâmetros na
+seção `stock_picking` do `config.example.yaml`.
+
 ## Desenvolvimento (WSL/Linux)
 
 ```bash

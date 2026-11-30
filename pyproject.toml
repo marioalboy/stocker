@@ -13,6 +13,8 @@ dependencies = [
     "numpy>=1.26",
     "pyyaml>=6.0",
     "tzdata",
+    # classificação das notícias do stock picking (Claude)
+    "anthropic>=2",
     # A biblioteca oficial do MT5 só existe para Windows.
     "MetaTrader5>=5.0.45; sys_platform == 'win32'",
 ]

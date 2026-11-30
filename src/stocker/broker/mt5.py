@@ -16,6 +16,7 @@ from .base import (
     AccountInfo,
     Broker,
     BrokerError,
+    Deal,
     LiveTradingBlocked,
     OrderResult,
     Side,
@@ -176,6 +177,30 @@ class MT5Broker(Broker):
             sign = 1 if p.type == self.mt5.POSITION_TYPE_BUY else -1
             net[p.symbol] = net.get(p.symbol, 0.0) + sign * p.volume
         return {s: v for s, v in net.items() if abs(v) > 1e-9}
+
+    def deals(self, symbol: str, since: pd.Timestamp) -> list[Deal]:
+        # Janela folgada (o terminal trata as datas do pedido com fuso próprio) e filtro
+        # exato pelo horário do servidor de cada negócio.
+        start = (since - pd.Timedelta(days=1)).to_pydatetime()
+        end = (pd.Timestamp.now() + pd.Timedelta(days=2)).to_pydatetime()
+        raw = self.mt5.history_deals_get(start, end, group=symbol)
+        if raw is None:
+            raise BrokerError(f"history_deals_get({symbol}) falhou: {self.mt5.last_error()}")
+        out = []
+        for d in raw:
+            when = pd.Timestamp(d.time, unit="s")
+            if d.symbol != symbol or when < since or d.type not in (
+                    self.mt5.DEAL_TYPE_BUY, self.mt5.DEAL_TYPE_SELL):
+                continue
+            out.append(Deal(
+                time=when, symbol=d.symbol,
+                side=Side.BUY if d.type == self.mt5.DEAL_TYPE_BUY else Side.SELL,
+                volume=d.volume, price=d.price,
+                is_exit=d.entry in (self.mt5.DEAL_ENTRY_OUT, self.mt5.DEAL_ENTRY_INOUT,
+                                    self.mt5.DEAL_ENTRY_OUT_BY),
+                by_stop=d.reason == self.mt5.DEAL_REASON_SL,
+            ))
+        return sorted(out, key=lambda x: x.time)
 
     # -- ordens ---------------------------------------------------------------
 

@@ -53,7 +53,7 @@ class PickingConfig:
     min_relevance: str = "media"
     max_daily_loss: float = 300.0
     model: str = DEFAULT_MODEL
-    effort: str = "medium"
+    effort: str = "low"
     journal_dir: str = "diario"
 
     def __post_init__(self):

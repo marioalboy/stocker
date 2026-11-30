@@ -81,7 +81,7 @@ def build_prompt(stock: Stock, items: list[NewsItem], today: date) -> str:
 
 
 class NewsClassifier:
-    def __init__(self, client=None, model: str = DEFAULT_MODEL, effort: str = "medium"):
+    def __init__(self, client=None, model: str = DEFAULT_MODEL, effort: str = "low"):
         if client is None:
             import anthropic
 

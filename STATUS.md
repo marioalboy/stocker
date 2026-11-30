@@ -206,8 +206,8 @@ do dia. Sem backtest (as notícias do passado não são reproduzíveis); avalia�
   código CVM (cadastro da B3, em `diario/cache`). Nomes ambíguos (Vale, B3, Rumo, TIM,
   Porto Seguro...) são buscados só pelo ticker no Google Notícias.
 - Custo da API: com 74 ações, até ~74 chamadas por dia ao Claude (só as que têm
-  notícia); estimativa grosseira de US$ 2 a 5 por dia. `effort: low` ou outro modelo
-  reduzem.
+  notícia); estimativa grosseira de US$ 2 a 5 por dia com `effort: medium`. Desde
+  30/11 o padrão é `effort: low` (menos raciocínio por chamada, custo menor).
 - Diário em `diario/`: cada rompimento é registrado, comprado ou não, com resultado real e
   simulado. A comparação "notícia positiva x sem notícia" sai dos mesmos dias.
 - Teste em dry-run com as barras reais de 30/11 (notícias forçadas a neutra): 9 das 15

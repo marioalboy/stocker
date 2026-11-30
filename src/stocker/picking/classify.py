@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import date
 
 from .news import NewsItem, Stock
@@ -57,6 +57,11 @@ class Verdict:
     sentiment: str  # positiva | negativa | neutra | indefinida
     relevance: str  # alta | media | baixa
     reason: str
+    # registro da chamada ao Claude (None quando não houve chamada)
+    prompt: str | None = field(default=None, compare=False)
+    raw: str | None = field(default=None, compare=False)
+    input_tokens: int | None = field(default=None, compare=False)
+    output_tokens: int | None = field(default=None, compare=False)
 
     def as_dict(self) -> dict:
         return {"sentiment": self.sentiment, "relevance": self.relevance, "reason": self.reason}
@@ -93,6 +98,15 @@ class NewsClassifier:
     def classify(self, stock: Stock, items: list[NewsItem], today: date) -> Verdict:
         if not items:
             return NO_NEWS
+        prompt = build_prompt(stock, items, today)
+        verdict, response = self._call(prompt)
+        usage = getattr(response, "usage", None)
+        texts = [b.text for b in response.content if b.type == "text"] if response else []
+        return replace(verdict, prompt=prompt, raw=texts[-1] if texts else None,
+                       input_tokens=getattr(usage, "input_tokens", None),
+                       output_tokens=getattr(usage, "output_tokens", None))
+
+    def _call(self, prompt: str):
         import anthropic
 
         try:
@@ -106,23 +120,23 @@ class NewsClassifier:
                 system=SYSTEM,
                 output_config={"effort": self.effort,
                                "format": {"type": "json_schema", "schema": SCHEMA}},
-                messages=[{"role": "user", "content": build_prompt(stock, items, today)}],
+                messages=[{"role": "user", "content": prompt}],
             )
         except anthropic.AuthenticationError:
-            return Verdict(UNKNOWN, "baixa", "chave da API da Anthropic ausente ou inválida")
+            return Verdict(UNKNOWN, "baixa", "chave da API da Anthropic ausente ou inválida"), None
         except anthropic.APIError as exc:
-            return Verdict(UNKNOWN, "baixa", f"erro na API: {type(exc).__name__}: {exc}")
+            return Verdict(UNKNOWN, "baixa", f"erro na API: {type(exc).__name__}: {exc}"), None
 
         if response.stop_reason == "refusal":
-            return Verdict(UNKNOWN, "baixa", "o modelo recusou o pedido")
+            return Verdict(UNKNOWN, "baixa", "o modelo recusou o pedido"), response
         if response.stop_reason == "max_tokens":
-            return Verdict(UNKNOWN, "baixa", "resposta cortada (max_tokens)")
+            return Verdict(UNKNOWN, "baixa", "resposta cortada (max_tokens)"), response
         texts = [b.text for b in response.content if b.type == "text"]
         try:
             data = json.loads(texts[-1])
             sentiment, relevance = data["sentimento"], data["relevancia"]
             if sentiment not in SENTIMENTS or relevance not in RELEVANCES:
                 raise ValueError(f"valores fora do esperado: {sentiment}/{relevance}")
-            return Verdict(sentiment, relevance, str(data["motivo"]).strip())
+            return Verdict(sentiment, relevance, str(data["motivo"]).strip()), response
         except (IndexError, KeyError, ValueError) as exc:
-            return Verdict(UNKNOWN, "baixa", f"resposta inválida: {exc}")
+            return Verdict(UNKNOWN, "baixa", f"resposta inválida: {exc}"), response

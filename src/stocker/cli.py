@@ -403,6 +403,30 @@ def cmd_news(args) -> int:
     return 0
 
 
+def cmd_journal(args) -> int:
+    from .picking.journal import Journal
+
+    _config, pick = _load_picking(args.config)
+    journal = Journal(pick.journal_dir)
+    try:
+        if args.action == "exportar":
+            for path in journal.export_csv(args.out or Path(pick.journal_dir) / "export"):
+                print(f"{path}")
+        else:
+            dest = args.to or pick.backup_dir
+            if not dest:
+                print("sem destino: use --to PASTA ou backup_dir em stock_picking no config",
+                      file=sys.stderr)
+                return 2
+            print(f"backup: {journal.backup(dest)}")
+        return 0
+    except OSError as exc:
+        print(f"[FALHA] {exc}", file=sys.stderr)
+        return 1
+    finally:
+        journal.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="stocker")
     parser.add_argument("-c", "--config", default="config/config.yaml")
@@ -471,6 +495,13 @@ def main(argv: list[str] | None = None) -> int:
     nw.add_argument("--no-ai", action="store_true", help="só lista as notícias, sem o Claude")
     nw.add_argument("--show", type=int, default=8, help="manchetes mostradas por ação")
     nw.set_defaults(func=cmd_news)
+
+    dj = sub.add_parser("diario", help="diário do stock picking (SQLite): exporta CSV ou "
+                                       "faz backup")
+    dj.add_argument("action", choices=("exportar", "backup"))
+    dj.add_argument("--out", help="pasta dos CSVs (padrão: diario/export)")
+    dj.add_argument("--to", help="pasta do backup (padrão: backup_dir do config)")
+    dj.set_defaults(func=cmd_journal)
 
     ck = sub.add_parser("check", help="testa a conexão com o MT5 e os ativos do config")
     ck.add_argument("--order-test", metavar="SIMBOLO", nargs="?", const="WIN$AUTO",

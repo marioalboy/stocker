@@ -55,6 +55,9 @@ class PickingConfig:
     model: str = DEFAULT_MODEL
     effort: str = "low"
     journal_dir: str = "diario"
+    # Pasta para onde o diário (stocker.db) é copiado no fim do dia, ex.: uma pasta do
+    # Google Drive para desktop ("G:\\Meu Drive\\stocker"). None: sem backup.
+    backup_dir: str | None = None
 
     def __post_init__(self):
         if self.min_relevance not in RELEVANCES:

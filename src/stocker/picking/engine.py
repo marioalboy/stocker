@@ -15,8 +15,7 @@ from ..broker import Broker, BrokerError, LiveTradingBlocked, Side, SymbolSpec
 from ..config import Config
 from .classify import UNKNOWN, NewsClassifier, Verdict
 from .config import PickingConfig, resolve_stocks
-from .journal import Journal, parse_number
-from .journal import _fmt as fmt
+from .journal import Journal
 from .news import Stock, collect_news, previous_session_close
 from .rules import (RELEVANCE_RANK, is_breakout, news_allows, opening_range, position_size,
                     simulate_trade)
@@ -73,6 +72,7 @@ class PickingEngine:
                 log.warning("%s fora do universo (não está no MT5): %s", stock.ticker, exc)
         log.info("universo de %s: %d ações: %s", day, len(self.stocks),
                  " ".join(s.ticker for s in self.stocks))
+        self.journal.save_universe(day, self.stocks)
 
     def _new_day(self, day: date) -> None:
         self.day = day
@@ -174,15 +174,13 @@ class PickingEngine:
             verdicts = dict(zip((s.ticker for s in self.stocks), pool.map(classify, self.stocks)))
         self.verdicts = verdicts
         for stock in self.stocks:
-            v, items = verdicts[stock.ticker], news[stock.ticker]
-            self.journal.news(dict(
-                data=self.day.isoformat(), ticker=stock.ticker, noticia=v.sentiment,
-                relevancia=v.relevance, motivo=v.reason, n_noticias=len(items),
-                manchetes=" | ".join(f"{i.source}: {i.title}" for i in items)[:2000]))
-        if all(v.sentiment != UNKNOWN for v in verdicts.values()):
-            self.journal.save_verdicts(self.day, {k: v.as_dict() for k, v in verdicts.items()})
-        else:
-            log.warning("houve classificações indefinidas (ver diario/noticias.csv); "
+            self.journal.save_news(self.day, stock.ticker, news[stock.ticker],
+                                   verdicts[stock.ticker], self.pick.model, self.pick.effort)
+        tokens = sum((v.input_tokens or 0) + (v.output_tokens or 0) for v in verdicts.values())
+        log.info("%d chamadas ao Claude, %d tokens", sum(v.prompt is not None
+                                                         for v in verdicts.values()), tokens)
+        if any(v.sentiment == UNKNOWN for v in verdicts.values()):
+            log.warning("houve classificações indefinidas (tabela classificacoes); "
                         "reiniciar o robô tenta de novo")
         log.info("notícias: %s", self._news_summary())
 
@@ -195,7 +193,7 @@ class PickingEngine:
 
     def _exposure(self) -> float:
         """Valor das posições abertas, pelo preço de entrada."""
-        return sum(parse_number(r["qtd"]) * parse_number(r["preco_entrada"])
+        return sum(r["qtd"] * r["preco_entrada"]
                    for t, r in self.bought.items() if t not in self.closed)
 
     def _check_loss(self) -> None:
@@ -215,7 +213,7 @@ class PickingEngine:
         if self.dry_run:
             signal_bar = pd.Timestamp(f"{row['data']} {row['hora']}")
             after = today[today.index > signal_bar]
-            if not after.empty and after["low"].min() <= parse_number(row["stop"]):
+            if not after.empty and after["low"].min() <= row["stop"]:
                 self.closed.add(ticker)
                 log.info("[SIMULADO] %s saiu no stop %s", ticker, row["stop"])
         elif self.broker.position(ticker) <= 0:
@@ -330,8 +328,7 @@ class PickingEngine:
                     price, order = res.price, res.order_id
                 row.update(acao="compra", motivo="notícia positiva + rompimento",
                            preco_entrada=price, ordem=order)
-                # mesmo formato das linhas lidas do diário ao reiniciar
-                self.bought[ticker] = {k: fmt(x) for k, x in row.items()}
+                self.bought[ticker] = dict(row)
                 log.info("%s %s compra %d a %.2f, stop %.2f | %s/%s: %s",
                          "[SIMULADO]" if self.dry_run else "[ORDEM]", ticker, qty, price, stop,
                          v.sentiment, v.relevance, v.reason)
@@ -352,13 +349,12 @@ class PickingEngine:
             ticker = row["ticker"]
             out = {k: row[k] for k in ("id", "data", "ticker", "noticia", "relevancia", "acao")}
             spec = self.specs.get(ticker)
-            qty = int(float(row["qtd"] or 0)) or int(spec.volume_step if spec else 100)
+            qty = int(row["qtd"] or 0) or int(spec.volume_step if spec else 100)
             out["qtd"] = qty
             signal_bar = pd.Timestamp(f"{row['data']} {row['hora']}")
             try:
                 today, _ = self._today(ticker)
-                sim = simulate_trade(today, signal_bar, parse_number(row["stop"]),
-                                     self.pick.flatten_at)
+                sim = simulate_trade(today, signal_bar, row["stop"], self.pick.flatten_at)
             except BrokerError as exc:
                 log.error("%s: sem barras para o resultado simulado: %s", ticker, exc)
                 sim = None
@@ -378,6 +374,29 @@ class PickingEngine:
         log.info("fim do dia: %d sinais, %d compras; resultado das compras: simulado R$ %.2f%s",
                  len(rows), bought, total_sim,
                  "" if self.dry_run else f", real R$ {total_real:.2f}")
+        self._save_bars()
+        self._backup()
+
+    def _save_bars(self) -> None:
+        """Barras M5 do dia de todo o universo, para testar outras regras depois."""
+        saved = 0
+        for stock in self.stocks:
+            try:
+                today, _ = self._today(stock.ticker)
+            except BrokerError as exc:
+                log.warning("%s: barras do dia não gravadas: %s", stock.ticker, exc)
+                continue
+            self.journal.save_bars(stock.ticker, today)
+            saved += len(today)
+        log.info("%d barras M5 do dia gravadas", saved)
+
+    def _backup(self) -> None:
+        if not self.pick.backup_dir:
+            return
+        try:
+            log.info("backup do diário em %s", self.journal.backup(self.pick.backup_dir))
+        except OSError as exc:
+            log.error("backup do diário falhou: %s", exc)
 
     def _real_result(self, ticker: str, since: pd.Timestamp) -> dict | None:
         try:

@@ -1,94 +1,168 @@
-"""Diário do stock picking, em CSV para abrir no Excel (separador ";" e vírgula decimal):
+"""Diário do stock picking em SQLite: um arquivo (diario/stocker.db) com tudo o que a
+análise depois de algumas semanas na demo vai precisar.
 
-- noticias.csv: classificação de cada ação no dia, com as manchetes usadas;
-- sinais.csv: cada rompimento da faixa de abertura, comprado ou só registrado (e por quê);
-- resultados.csv: no fim do dia, o resultado de cada sinal: real (ordens na demo) e
-  simulado pelas barras (inclusive dos sinais não comprados, para comparar).
+Tabelas:
+- universo: ações do dia (carteira do Ibovespa) com nome e código CVM;
+- noticias: cada notícia usada (fonte, horário, título, link);
+- classificacoes: o que o Claude recebeu e respondeu (sentimento, relevância, motivo,
+  prompt, resposta, modelo, effort, tokens);
+- sinais: cada rompimento da faixa de abertura, comprado ou só registrado (e por quê);
+- resultados: no fim do dia, resultado real (ordens na demo) e simulado de cada sinal;
+- barras: barras M5 do dia de cada ação do universo (para testar outras regras depois).
 
-Ler no pandas: pd.read_csv(arquivo, sep=";", decimal=",").
+`stocker diario exportar` gera CSVs para o Excel; `stocker diario backup` copia o banco.
 """
 
 from __future__ import annotations
 
-import csv
-import json
-from dataclasses import dataclass
-from datetime import date
+import sqlite3
+from datetime import date, datetime
 from pathlib import Path
 
-NEWS_FIELDS = ["data", "ticker", "noticia", "relevancia", "motivo", "n_noticias", "manchetes"]
-SIGNAL_FIELDS = ["id", "data", "hora", "ticker", "noticia", "relevancia", "preco_sinal",
-                 "faixa_max", "faixa_min", "fech_anterior", "acao", "motivo", "qtd",
-                 "preco_entrada", "stop", "ordem"]
-RESULT_FIELDS = ["id", "data", "ticker", "noticia", "relevancia", "acao", "qtd",
-                 "entrada_sim", "saida_sim", "hora_saida_sim", "motivo_saida_sim", "resultado_sim",
-                 "entrada_real", "saida_real", "hora_saida_real", "motivo_saida_real",
-                 "resultado_real"]
+import pandas as pd
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS universo (
+    data TEXT, ticker TEXT, nome TEXT, cvm_code INTEGER, so_ticker INTEGER,
+    PRIMARY KEY (data, ticker));
+CREATE TABLE IF NOT EXISTS noticias (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT, ticker TEXT, fonte TEXT,
+    publicada TEXT, titulo TEXT, link TEXT, so_data INTEGER);
+CREATE INDEX IF NOT EXISTS noticias_dia ON noticias (data, ticker);
+CREATE TABLE IF NOT EXISTS classificacoes (
+    data TEXT, ticker TEXT, sentimento TEXT, relevancia TEXT, motivo TEXT,
+    n_noticias INTEGER, modelo TEXT, effort TEXT, prompt TEXT, resposta TEXT,
+    tokens_entrada INTEGER, tokens_saida INTEGER, criado_em TEXT,
+    PRIMARY KEY (data, ticker));
+CREATE TABLE IF NOT EXISTS sinais (
+    id TEXT PRIMARY KEY, data TEXT, hora TEXT, ticker TEXT, noticia TEXT, relevancia TEXT,
+    preco_sinal REAL, faixa_max REAL, faixa_min REAL, fech_anterior REAL, acao TEXT,
+    motivo TEXT, qtd INTEGER, preco_entrada REAL, stop REAL, ordem TEXT);
+CREATE TABLE IF NOT EXISTS resultados (
+    id TEXT PRIMARY KEY, data TEXT, ticker TEXT, noticia TEXT, relevancia TEXT, acao TEXT,
+    qtd INTEGER, entrada_sim REAL, saida_sim REAL, hora_saida_sim TEXT,
+    motivo_saida_sim TEXT, resultado_sim REAL, entrada_real REAL, saida_real REAL,
+    hora_saida_real TEXT, motivo_saida_real TEXT, resultado_real REAL);
+CREATE TABLE IF NOT EXISTS barras (
+    ticker TEXT, hora TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL,
+    PRIMARY KEY (ticker, hora));
+"""
+
+TABLES = ("universo", "noticias", "classificacoes", "sinais", "resultados", "barras")
+DB_NAME = "stocker.db"
 
 
-def _fmt(value) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, float):
-        return f"{value:.2f}".replace(".", ",")
-    return str(value)
-
-
-@dataclass
 class Journal:
-    directory: Path
-
-    def __post_init__(self):
-        self.directory = Path(self.directory)
-
-    def _append(self, name: str, fields: list[str], row: dict) -> None:
+    def __init__(self, directory: str | Path):
+        self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
-        path = self.directory / name
-        new = not path.exists()
-        # utf-8-sig: o Excel reconhece os acentos
-        with open(path, "a", newline="", encoding="utf-8-sig" if new else "utf-8") as fh:
-            writer = csv.DictWriter(fh, fieldnames=fields, delimiter=";")
-            if new:
-                writer.writeheader()
-            writer.writerow({k: _fmt(row.get(k)) for k in fields})
+        self.path = self.directory / DB_NAME
+        # check_same_thread=False: as classificações rodam em threads, mas a gravação é
+        # sempre feita depois, na thread principal.
+        self.db = sqlite3.connect(self.path, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA journal_mode=WAL")  # leitura (análise) junto com o robô
+        self.db.executescript(SCHEMA)
 
-    def news(self, row: dict) -> None:
-        self._append("noticias.csv", NEWS_FIELDS, row)
+    def close(self) -> None:
+        self.db.close()
+
+    def _insert(self, table: str, row: dict, replace: bool = False) -> None:
+        cols = list(row)
+        verb = "INSERT OR REPLACE" if replace else "INSERT"
+        with self.db:
+            self.db.execute(f"{verb} INTO {table} ({', '.join(cols)}) "
+                            f"VALUES ({', '.join('?' for _ in cols)})", [row[c] for c in cols])
+
+    # -- universo e notícias --------------------------------------------------------------
+
+    def save_universe(self, day: date, stocks) -> None:
+        with self.db:
+            self.db.executemany(
+                "INSERT OR REPLACE INTO universo VALUES (?, ?, ?, ?, ?)",
+                [(day.isoformat(), s.ticker, s.name, s.cvm_code, int(s.ticker_only))
+                 for s in stocks])
+
+    def save_news(self, day: date, ticker: str, items, verdict, model: str, effort: str) -> None:
+        """Notícias e classificação de uma ação no dia (substitui uma tentativa anterior)."""
+        d = day.isoformat()
+        with self.db:
+            self.db.execute("DELETE FROM noticias WHERE data = ? AND ticker = ?", (d, ticker))
+            self.db.executemany(
+                "INSERT INTO noticias (data, ticker, fonte, publicada, titulo, link, so_data) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(d, ticker, i.source, i.published.isoformat(), i.title, i.link, int(i.date_only))
+                 for i in items])
+            self.db.execute(
+                "INSERT OR REPLACE INTO classificacoes VALUES "
+                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (d, ticker, verdict.sentiment, verdict.relevance, verdict.reason, len(items),
+                 model if verdict.prompt else None, effort if verdict.prompt else None,
+                 verdict.prompt, verdict.raw, verdict.input_tokens, verdict.output_tokens,
+                 datetime.now().isoformat(timespec="seconds")))
+
+    def load_verdicts(self, day: date) -> dict[str, dict] | None:
+        """Classificações do dia, se todas deram certo (senão o robô tenta de novo)."""
+        rows = self.db.execute("SELECT ticker, sentimento, relevancia, motivo FROM classificacoes "
+                               "WHERE data = ?", (day.isoformat(),)).fetchall()
+        if not rows or any(r["sentimento"] == "indefinida" for r in rows):
+            return None
+        return {r["ticker"]: {"sentiment": r["sentimento"], "relevance": r["relevancia"],
+                              "reason": r["motivo"]} for r in rows}
+
+    # -- sinais e resultados --------------------------------------------------------------
 
     def signal(self, row: dict) -> None:
-        self._append("sinais.csv", SIGNAL_FIELDS, row)
+        self._insert("sinais", row, replace=True)
 
     def result(self, row: dict) -> None:
-        self._append("resultados.csv", RESULT_FIELDS, row)
+        self._insert("resultados", row, replace=True)
 
     def signals_of(self, day: date) -> list[dict]:
-        """Sinais já gravados no dia (para retomar depois de reiniciar o robô)."""
-        path = self.directory / "sinais.csv"
-        if not path.exists():
-            return []
-        with open(path, newline="", encoding="utf-8-sig") as fh:
-            return [r for r in csv.DictReader(fh, delimiter=";") if r["data"] == day.isoformat()]
+        rows = self.db.execute("SELECT * FROM sinais WHERE data = ? ORDER BY id",
+                               (day.isoformat(),)).fetchall()
+        return [dict(r) for r in rows]
 
     def results_done(self, day: date) -> bool:
-        path = self.directory / "resultados.csv"
-        if not path.exists():
-            return False
-        with open(path, newline="", encoding="utf-8-sig") as fh:
-            return any(r["data"] == day.isoformat() for r in csv.DictReader(fh, delimiter=";"))
+        return self.db.execute("SELECT 1 FROM resultados WHERE data = ? LIMIT 1",
+                               (day.isoformat(),)).fetchone() is not None
 
-    # cache das classificações: reiniciar o robô no meio do dia não chama a API de novo
-    def _cache(self, day: date) -> Path:
-        return self.directory / "cache" / f"noticias-{day.isoformat()}.json"
+    def save_bars(self, ticker: str, bars: pd.DataFrame) -> None:
+        with self.db:
+            self.db.executemany(
+                "INSERT OR REPLACE INTO barras VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(ticker, t.isoformat(sep=" "), float(r.open), float(r.high), float(r.low),
+                  float(r.close), float(r.volume)) for t, r in bars.iterrows()])
 
-    def load_verdicts(self, day: date) -> dict | None:
-        path = self._cache(day)
-        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    def table(self, name: str) -> pd.DataFrame:
+        if name not in TABLES:
+            raise ValueError(f"tabela desconhecida: {name}")
+        return pd.read_sql_query(f"SELECT * FROM {name}", self.db)
 
-    def save_verdicts(self, day: date, verdicts: dict) -> None:
-        path = self._cache(day)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(verdicts, ensure_ascii=False, indent=1), encoding="utf-8")
+    # -- saída ----------------------------------------------------------------------------
 
+    def export_csv(self, out_dir: str | Path) -> list[Path]:
+        """Uma planilha por tabela, no formato do Excel em português (";" e vírgula)."""
+        out = Path(out_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        paths = []
+        for name in TABLES:
+            path = out / f"{name}.csv"
+            self.table(name).to_csv(path, sep=";", decimal=",", index=False,
+                                    encoding="utf-8-sig")
+            paths.append(path)
+        return paths
 
-def parse_number(text: str) -> float | None:
-    return float(text.replace(",", ".")) if text else None
+    def backup(self, dest_dir: str | Path) -> Path:
+        """Cópia consistente do banco (mesmo com o robô gravando) para `dest_dir`."""
+        dest = Path(dest_dir)
+        dest.mkdir(parents=True, exist_ok=True)
+        target = dest / DB_NAME
+        tmp = target.with_suffix(".db.tmp")
+        out = sqlite3.connect(tmp)
+        try:
+            self.db.backup(out)
+        finally:
+            out.close()
+        tmp.replace(target)  # o app do Drive nunca vê um arquivo pela metade
+        return target

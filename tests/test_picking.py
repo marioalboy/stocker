@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import sqlite3
 import zipfile
 from datetime import date, datetime, time, timedelta
 from types import SimpleNamespace
@@ -307,22 +308,22 @@ def test_full_day_buys_positive_news_up_to_total_limit(tmp_path):
     assert broker.orders[0]["sl"] == pytest.approx(19.95)
     assert all(v == 0 for v in broker.positions.values())
 
-    sig = pd.read_csv(tmp_path / "sinais.csv", sep=";", decimal=",",
-                      encoding="utf-8-sig").set_index("ticker")
+    sig = Journal(tmp_path).table("sinais").set_index("ticker")
     assert sig["acao"].to_dict() == {"BBBB3": "registro", "AAAA3": "compra", "CCCC3": "compra",
                                      "DDDD3": "registro", "EEEE3": "registro"}
     assert sig.loc["DDDD3", "motivo"].startswith("limite total de R$ 10,000")
     assert sig.loc["BBBB3", "motivo"] == "notícia neutra/baixa"
     assert sig.loc["DDDD3", "qtd"] == 200  # quantidade de referência para a simulação
 
-    res = pd.read_csv(tmp_path / "resultados.csv", sep=";", decimal=",",
-                      encoding="utf-8-sig").set_index("ticker")
+    res = Journal(tmp_path).table("resultados").set_index("ticker")
     assert len(res) == 5
     assert res.loc["AAAA3", "resultado_real"] > 0
     assert res.loc["BBBB3", "motivo_saida_sim"] == "zeragem"
     assert pd.isna(res.loc["BBBB3", "resultado_real"])  # só registrado
-    news = pd.read_csv(tmp_path / "noticias.csv", sep=";", encoding="utf-8-sig")
-    assert set(news["ticker"]) == {"AAAA3", "BBBB3", "CCCC3", "DDDD3", "EEEE3"}
+    cls = Journal(tmp_path).table("classificacoes")
+    assert set(cls["ticker"]) == {"AAAA3", "BBBB3", "CCCC3", "DDDD3", "EEEE3"}
+    bars = Journal(tmp_path).table("barras")
+    assert set(bars["ticker"]) == set(cls["ticker"]) and len(bars) > 5 * 60
 
 
 def test_expensive_stock_buys_one_lot_when_it_fits(tmp_path):
@@ -341,8 +342,7 @@ def test_capital_is_freed_after_stop(tmp_path):
                          dry_run=True)
     eng.setup()
     _run_until(eng, broker, clock, time(11, 0))
-    sig = pd.read_csv(tmp_path / "sinais.csv", sep=";", decimal=",",
-                      encoding="utf-8-sig").set_index("ticker")
+    sig = Journal(tmp_path).table("sinais").set_index("ticker")
     assert sig["acao"].to_dict() == {"AAAA3": "compra", "CCCC3": "compra", "DDDD3": "compra"}
 
 
@@ -369,7 +369,7 @@ def test_dry_run_sends_no_orders_and_detects_stop(tmp_path):
     _run_until(eng, broker, clock, time(16, 40))
     assert broker.orders == []
     assert "AAAA3" in eng.closed
-    res = pd.read_csv(tmp_path / "resultados.csv", sep=";", decimal=",", encoding="utf-8-sig")
+    res = Journal(tmp_path).table("resultados")
     assert res.loc[0, "motivo_saida_sim"] == "stop"
     assert res.loc[0, "resultado_sim"] < 0
 
@@ -381,3 +381,47 @@ def test_unknown_news_is_not_cached(tmp_path):
     _run_until(eng, broker, clock, time(10, 0))
     assert Journal(tmp_path).load_verdicts(DAY) is None
     assert broker.orders == []
+    # mas fica registrada para análise
+    assert Journal(tmp_path).table("classificacoes")["sentimento"].tolist() == [UNKNOWN]
+
+
+# -- diário (SQLite) ----------------------------------------------------------------
+
+def test_journal_keeps_each_news_item_and_the_claude_call(tmp_path):
+    client = FakeClient(json.dumps({"sentimento": "positiva", "relevancia": "alta",
+                                    "motivo": "Recompra."}))
+    client_create = client._create
+
+    def with_usage(**kw):
+        r = client_create(**kw)
+        r.usage = SimpleNamespace(input_tokens=900, output_tokens=120)
+        return r
+    client.beta.messages.create = with_usage
+    v = NewsClassifier(client=client).classify(STOCK, [ITEM], DAY)
+    assert (v.input_tokens, v.output_tokens) == (900, 120) and "PETR4" in v.prompt
+
+    j = Journal(tmp_path)
+    j.save_news(DAY, "PETR4", [ITEM], v, "claude-opus-5-5", "low")
+    j.save_news(DAY, "PETR4", [ITEM], v, "claude-opus-5-5", "low")  # nova tentativa: substitui
+    news = j.table("noticias")
+    assert news[["ticker", "fonte", "titulo", "link"]].values.tolist() == [
+        ["PETR4", "Money Times", "Petrobras anuncia recompra", ""]]
+    cls = j.table("classificacoes").iloc[0]
+    assert (cls["sentimento"], cls["effort"], cls["tokens_entrada"]) == ("positiva", "low", 900)
+    assert json.loads(cls["resposta"])["motivo"] == "Recompra."
+    assert j.load_verdicts(DAY) == {"PETR4": {"sentiment": "positiva", "relevance": "alta",
+                                              "reason": "Recompra."}}
+
+
+def test_journal_export_and_backup(tmp_path):
+    j = Journal(tmp_path / "diario")
+    j.signal(dict(id="20261201-01", data=DAY.isoformat(), hora="10:20", ticker="PETR4",
+                  acao="compra", preco_entrada=42.15, qtd=100, stop=41.8))
+    paths = j.export_csv(tmp_path / "export")
+    sig = pd.read_csv(tmp_path / "export" / "sinais.csv", sep=";", decimal=",",
+                      encoding="utf-8-sig")
+    assert sig.loc[0, "preco_entrada"] == 42.15 and len(paths) == 6
+
+    target = j.backup(tmp_path / "drive")
+    with sqlite3.connect(target) as db:
+        assert db.execute("SELECT ticker, qtd FROM sinais").fetchall() == [("PETR4", 100)]

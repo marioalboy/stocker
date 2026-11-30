@@ -208,8 +208,16 @@ do dia. Sem backtest (as notícias do passado não são reproduzíveis); avalia�
 - Custo da API: com 74 ações, até ~74 chamadas por dia ao Claude (só as que têm
   notícia); estimativa grosseira de US$ 2 a 5 por dia com `effort: medium`. Desde
   30/11 o padrão é `effort: low` (menos raciocínio por chamada, custo menor).
-- Diário em `diario/`: cada rompimento é registrado, comprado ou não, com resultado real e
-  simulado. A comparação "notícia positiva x sem notícia" sai dos mesmos dias.
+- Diário em SQLite (`diario/stocker.db`, decisão de 30/11: um arquivo, sem servidor;
+  PostgreSQL só se o robô for para uma VPS ou houver vários robôs gravando): universo,
+  cada notícia, o que o Claude recebeu e respondeu (com tokens), sinais, resultados real
+  e simulado, e as barras M5 do dia de todo o universo (~0,7 MB/dia). A comparação
+  "notícia positiva x sem notícia" sai dos mesmos dias; as barras permitem testar outros
+  rankings e stops depois. Backup diário para uma pasta do Google Drive para desktop
+  (`backup_dir`); `stocker diario exportar` gera CSVs para o Excel.
+- Ranking (30/11): fica a ordem de chegada (o primeiro rompimento com notícia boa leva o
+  capital; na mesma barra, relevância alta antes de media e depois o rompimento mais
+  forte). Reavaliar depois de algumas semanas com os dados do diário.
 - Teste em dry-run com as barras reais de 30/11 (notícias forçadas a neutra): 9 das 15
   ações romperam a faixa; 5 bateram no stop até 15h. Sinal de rompimento sozinho é comum
   e fraco; a tese é que a notícia separa os bons.
@@ -236,3 +244,5 @@ valer, e os dados históricos passam a vir do próprio MT5.)
 ## Do lado do usuário
 - Confirmar na página de custos o mínimo de minicontratos para isenção do MT5 (1 ou 5).
 - Criar a chave da API da Anthropic e gravá-la em `ANTHROPIC_API_KEY` (ver README).
+- Instalar o Google Drive para desktop e pôr a pasta em `stock_picking.backup_dir` no
+  `config/config.yaml`.

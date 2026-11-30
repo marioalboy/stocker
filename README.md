@@ -175,11 +175,23 @@ stocker noticias --no-ai         # só lista as manchetes
 stocker picking                  # o robô (usa dry_run do config: false = ordens na demo)
 ```
 
-O diário fica em `diario/` (CSV com `;` e vírgula decimal, abre no Excel): `noticias.csv`
-(classificação do dia), `sinais.csv` (cada rompimento, comprado ou não e por quê) e
-`resultados.csv` (resultado real e simulado de cada sinal, gravado após a zeragem).
-Reiniciar o robô no meio do dia não repete sinais nem chama a API de novo. Parâmetros na
-seção `stock_picking` do `config.example.yaml`.
+O diário fica num banco SQLite, `diario/stocker.db`, com as tabelas `universo`,
+`noticias` (cada notícia: fonte, horário, título, link), `classificacoes` (o que o Claude
+recebeu e respondeu, com tokens), `sinais` (cada rompimento, comprado ou não e por quê),
+`resultados` (real e simulado de cada sinal, gravados após a zeragem) e `barras` (M5 do
+dia de todo o universo, para testar outras regras depois). Reiniciar o robô no meio do
+dia não repete sinais nem chama a API de novo.
+
+```powershell
+stocker diario exportar               # um CSV por tabela em diario\export (abre no Excel)
+stocker diario backup --to "G:\Meu Drive\stocker"
+```
+
+Com `backup_dir` no config, o robô copia o banco para essa pasta no fim de cada dia; com
+o [Google Drive para desktop](https://www.google.com/drive/download/) instalado, use uma
+pasta dele (ex.: `G:\Meu Drive\stocker`) e o app sobe a cópia para a nuvem. No pandas:
+`pd.read_sql_query("SELECT * FROM sinais", sqlite3.connect("diario/stocker.db"))`.
+Parâmetros na seção `stock_picking` do `config.example.yaml`.
 
 ## Desenvolvimento (WSL/Linux)
 

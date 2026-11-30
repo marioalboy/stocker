@@ -105,7 +105,9 @@ stock_picking:
   max_daily_loss: 300       # R$: atingiu, zera e para no dia
   model: claude-opus-5-5
   effort: low               # low | medium | high (low basta para classificar e custa menos)
-  journal_dir: diario       # noticias.csv, sinais.csv, resultados.csv
+  journal_dir: diario       # diário em SQLite: diario/stocker.db
+  backup_dir: null          # cópia do stocker.db no fim do dia, ex.: "G:\\Meu Drive\\stocker"
+                            #   (pasta do Google Drive para desktop)
   # Universo: a carteira do dia do Ibovespa (site da B3), uma ação por empresa.
   # stocks: lista própria no lugar do índice
   #   - {ticker: PETR4, name: Petrobras, cvm_code: 9512}

@@ -99,6 +99,25 @@ rodar (`--entry-end`/`--flatten-at`):
   nível do stop. Não mudou nenhum resultado do WIN (o stop de 600 pontos quase nunca é
   atingido por salto intradiário).
 
+Decisão (30/11/2026): demo só de manhã (entradas até 12:00, zeragem 12:30).
+
+## BOVA11 em vez de WIN (30/11/2026)
+Mesma estratégia (`adx_trend` M5, só comprado, manhã), 200 cotas (~R$ 35 mil, o tamanho
+de 1 WIN), stop R$ 0,60 (~0,34%), dados de 05/2023 a 11/2026 (`stocker export BOVA11 M5`):
+
+| Custo por cota por lado | Backtest | Walk-forward 06/2024–11/2026 |
+|---|---|---|
+| R$ 0,02 (R$ 4 por lado) | R$ +182, DD R$ 1.172 | R$ +308, PF 1,07 |
+| R$ 0,05 (R$ 10 por lado) | R$ -2.758 | R$ -1.508 |
+
+- Não funciona: o custo no BOVA11 é um % do valor negociado (emolumentos de day trade +
+  tick de R$ 0,01 em ~R$ 175) e fica várias vezes maior que o do WIN para o mesmo
+  tamanho; o ganho bruto também é menor.
+- Comprar e segurar 200 cotas de BOVA11: R$ +14.968 desde 05/2023 (+74%), R$ +11.366
+  desde 06/2024, com queda máxima de R$ 8.812 no caminho.
+- A série `WIN$` do MT5 é **ajustada** pelas rolagens (05/2023 aparece a ~152 mil, com o
+  índice a ~105 mil): diferenças intradiárias são reais, mas o nível de preço antigo não.
+
 ## Teste na demo (desde 30/11/2026)
 - `config/config.yaml` local: só WIN$AUTO M5 com `adx_trend` (`adx_period` 20,
   `adx_min` 30, `atr_period` 14, `atr_mult` 2), `dry_run: false`; PETR4/rsi2 fora.

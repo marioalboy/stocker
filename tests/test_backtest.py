@@ -44,3 +44,13 @@ def test_backtest_stop_has_priority_and_blocks_reentry():
     assert [t.exit_reason for t in result.trades] == ["stop"]
     assert result.trades[0].pnl == pytest.approx(-3)
     assert result.max_drawdown == pytest.approx(3)
+
+
+def test_backtest_stop_com_salto_executa_na_abertura():
+    bars = make_bars([10, 10, 10, 10, 11, 12, 13, 14, 15, 16])
+    # entrada a 11 na barra 5, stop em 8; a barra 6 já abre em 6 (salto além do stop)
+    bars.loc[bars.index[6], ["open", "low"]] = [6, 5]
+    result = run_backtest(bars, MovingAverageCross(2, 4), stop_distance=3, allow_short=False)
+    assert result.trades[0].exit_reason == "stop"
+    assert result.trades[0].exit_price == 6  # não 8: o stop não protege contra o salto
+    assert result.trades[0].pnl == pytest.approx(-5)

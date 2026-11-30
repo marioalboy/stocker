@@ -26,6 +26,41 @@ def ask_yes(question: str) -> bool:
     return answer.lstrip("﻿").strip().lower() in ("s", "sim", "y", "yes")
 
 
+def _parse_hhmm(value: str):
+    from .strategy._util import parse_time
+
+    try:
+        return parse_time(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"horário inválido {value!r}; use HH:MM") from None
+
+
+def _with_session_overrides(config: Config, args) -> Config:
+    """Troca a janela de entradas e a zeragem do config pelas de --entry-end/--flatten-at."""
+    from dataclasses import replace
+
+    changes = {}
+    if getattr(args, "entry_end", None):
+        changes["stop_new_entries"] = args.entry_end
+    if getattr(args, "flatten_at", None):
+        changes["flatten_at"] = args.flatten_at
+    if not changes:
+        return config
+    session = replace(config.session, **changes)
+    if not session.start < session.stop_new_entries <= session.flatten_at:
+        raise SystemExit(f"horários inválidos: é preciso início {session.start:%H:%M} < fim "
+                         f"das entradas {session.stop_new_entries:%H:%M} <= zeragem "
+                         f"{session.flatten_at:%H:%M}")
+    return replace(config, session=session)
+
+
+def _add_session_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--entry-end", type=_parse_hhmm, metavar="HH:MM",
+                   help="não abre posição a partir deste horário (padrão: o do config)")
+    p.add_argument("--flatten-at", type=_parse_hhmm, metavar="HH:MM",
+                   help="zera as posições de day trade neste horário (padrão: o do config)")
+
+
 def _setup_logging(verbose: bool) -> None:
     Path("logs").mkdir(exist_ok=True)
     logging.basicConfig(
@@ -49,7 +84,7 @@ def cmd_run(args) -> int:
 
 
 def cmd_backtest(args) -> int:
-    config = load_config(args.config)
+    config = _with_session_overrides(load_config(args.config), args)
     inst = next((i for i in config.instruments if i.symbol == args.symbol), None)
     if inst is None:
         print(f"ativo {args.symbol} não está no config", file=sys.stderr)
@@ -93,7 +128,7 @@ def _fmt_row(label: str, m: dict) -> str:
 def cmd_optimize(args) -> int:
     from . import optimize as opt
 
-    config = load_config(args.config)
+    config = _with_session_overrides(load_config(args.config), args)
     inst = next((i for i in config.instruments if i.symbol == args.symbol), None)
     if inst is None:
         print(f"ativo {args.symbol} não está no config", file=sys.stderr)
@@ -309,6 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     bt.add_argument("symbol", help="símbolo como está no config (ex.: PETR4)")
     bt.add_argument("csv", help="CSV com colunas time,open,high,low,close,volume")
     bt.add_argument("--cost", type=float, default=0.0, help="custo por lado, em R$ por unidade")
+    _add_session_args(bt)
     bt.set_defaults(func=cmd_backtest)
 
     op = sub.add_parser("optimize", help="otimiza parâmetros com validação walk-forward")
@@ -319,6 +355,7 @@ def main(argv: list[str] | None = None) -> int:
     op.add_argument("--cost", type=float, default=0.0, help="custo por lado, em R$ por unidade")
     op.add_argument("--long-only", action="store_true",
                     help="só compras, mesmo com allow_short: true no config")
+    _add_session_args(op)
     op.add_argument("--train", type=int, default=12, help="meses de treino (padrão 12)")
     op.add_argument("--test", type=int, default=3, help="meses de teste (padrão 3)")
     op.add_argument("--min-trades", type=int, default=30,

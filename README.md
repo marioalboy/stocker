@@ -131,7 +131,10 @@ stocker optimize 'WIN$AUTO' dados\win_m5.csv --strategy adx_trend --timeframe M1
 ```
 
 As grades ficam em `optimize.py` (`DEFAULT_GRIDS`); `--timeframe` agrupa as barras do CSV
-(ex.: M15 a partir de M5); `--train`/`--test` mudam as janelas, em meses. Só vale para
+(ex.: M15 a partir de M5); `--train`/`--test` mudam as janelas, em meses; `--long-only`
+testa só compras. No `optimize` e no `backtest`, `--entry-end HH:MM` e `--flatten-at HH:MM`
+simulam outro horário de operação sem mexer no config (ex.: só de manhã:
+`--entry-end 12:00 --flatten-at 12:30`). Só vale para
 ativos com `day_trade: true`. O relatório compara o walk-forward com os parâmetros
 fixos do config e lista as melhores combinações no histórico inteiro (essas são
 otimistas: foram escolhidas olhando os mesmos dados).

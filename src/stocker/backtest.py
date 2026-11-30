@@ -3,7 +3,8 @@
 Regras (conservadoras de propósito):
 - o sinal é calculado no fechamento da barra i e executado na ABERTURA da barra i+1;
 - stop e alvo são checados pela máxima/mínima de cada barra; se os dois couberem
-  na mesma barra, assume-se que o stop foi atingido primeiro;
+  na mesma barra, assume-se que o stop foi atingido primeiro; se a barra abrir além
+  do nível (salto), a execução é na abertura;
 - depois de um stop/alvo, só reentra quando o sinal mudar;
 - custo fixo por lado (corretagem + emolumentos + slippage) em R$ por unidade de volume;
 - regras de sessão opcionais, como no robô ao vivo: entradas só com a barra começando
@@ -131,7 +132,14 @@ def run_backtest(
             hit_take = take is not None and (highs[i] >= take if pos > 0 else lows[i] <= take)
             if hit_stop or hit_take:
                 blocked_dir = pos
-                close(t, stop if hit_stop else take, "stop" if hit_stop else "alvo")
+                level = stop if hit_stop else take
+                # Se a barra já abriu além do nível (salto de preço), a ordem executa na
+                # abertura, não no nível: pior no stop, melhor no alvo.
+                if hit_stop:
+                    fill = min(opens[i], level) if pos > 0 else max(opens[i], level)
+                else:
+                    fill = max(opens[i], level) if pos > 0 else min(opens[i], level)
+                close(t, fill, "stop" if hit_stop else "alvo")
 
     if pos != 0:
         close(index[-1], closes[-1], "fim dos dados")

@@ -78,6 +78,27 @@ Walk-forward fora da amostra, 06/2024–11/2026 (`stocker optimize --long-only`)
 - Risco: no WIN (futuro, alavancado) o comprado também pode perder mais que a margem;
   a proteção vem do stop na corretora, da perda máxima diária e de operar só intraday.
 
+Decisão (30/11/2026): `allow_short: false` e `max_volume: 1` no config da demo.
+
+## Só de manhã x dia todo, só comprado (30/11/2026)
+Walk-forward 06/2024–11/2026, custo R$ 1,50/lado. As 4 janelas foram definidas antes de
+rodar (`--entry-end`/`--flatten-at`):
+
+| Entradas até / zeragem | Walk-forward | PF | Sharpe | DD | Backtest com o config (05/2023–11/2026) |
+|---|---|---|---|---|---|
+| 17:00 / 17:45 (dia todo) | R$ +2.600 | 1,17 | 0,64 | R$ 1.760 | R$ +9.866, 406 op., DD R$ 827 |
+| 11:00 / 12:00 | R$ +1.450 | 1,13 | 0,44 | R$ 2.281 | R$ +7.531, 200 op., DD R$ 731 |
+| **12:00 / 12:30** | **R$ +5.861** | **1,50** | **1,47** | **R$ 1.342** | R$ +8.277, 265 op., DD R$ 874 |
+| 12:30 / 13:30 | R$ +4.426 | 1,33 | 1,14 | R$ 1.461 | R$ +7.742, 281 op., DD R$ 1.007 |
+
+- 12:00/12:30 com custo dobrado: R$ +3.634, Sharpe 0,97. Perdeu nas 3 primeiras janelas
+  (06/2024–02/2025, R$ -966) e ganhou nas 7 seguintes (R$ +6.827).
+- Ressalva: escolher a melhor de 4 janelas também é escolha olhando os dados; a vizinha
+  (12:30/13:30) também é boa, o que reduz a chance de ser acaso.
+- Backtest: stop atingido com salto de preço agora executa na abertura da barra, não no
+  nível do stop. Não mudou nenhum resultado do WIN (o stop de 600 pontos quase nunca é
+  atingido por salto intradiário).
+
 ## Teste na demo (desde 30/11/2026)
 - `config/config.yaml` local: só WIN$AUTO M5 com `adx_trend` (`adx_period` 20,
   `adx_min` 30, `atr_period` 14, `atr_mult` 2), `dry_run: false`; PETR4/rsi2 fora.

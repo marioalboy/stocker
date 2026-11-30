@@ -1,4 +1,4 @@
-"""Linha de comando: `stocker run` e `stocker backtest`."""
+"""Linha de comando: `stocker run`, `stocker backtest` e `stocker check`."""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ from pathlib import Path
 import pandas as pd
 
 from .backtest import run_backtest
-from .config import load_config
+from .broker import BrokerError
+from .config import Config, InstrumentConfig, load_config
 from .strategy import build_strategy
 
 
@@ -66,6 +67,28 @@ def cmd_backtest(args) -> int:
     return 0
 
 
+def cmd_check(args) -> int:
+    from .broker.mt5 import MT5Broker
+    from .diagnostics import run_check
+
+    if Path(args.config).exists():
+        config = load_config(args.config)
+    else:
+        print(f"(sem {args.config}: testando só o WIN$AUTO com a configuração padrão)")
+        config = Config(instruments=(InstrumentConfig("WIN$AUTO", point_value=0.20),))
+    try:
+        broker = MT5Broker(config.mt5, allow_live=config.live_unlocked)
+    except BrokerError as exc:
+        print(f"[FALHA] {exc}")
+        return 1
+
+    def confirm(question: str) -> bool:
+        return args.yes or input(question).strip().lower() in ("s", "sim", "y", "yes")
+
+    ok = run_check(config, broker, order_test=args.order_test, confirm=confirm)
+    return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="stocker")
     parser.add_argument("-c", "--config", default="config/config.yaml")
@@ -81,6 +104,13 @@ def main(argv: list[str] | None = None) -> int:
     bt.add_argument("csv", help="CSV com colunas time,open,high,low,close,volume")
     bt.add_argument("--cost", type=float, default=0.0, help="custo por lado, em R$ por unidade")
     bt.set_defaults(func=cmd_backtest)
+
+    ck = sub.add_parser("check", help="testa a conexão com o MT5 e os ativos do config")
+    ck.add_argument("--order-test", metavar="SIMBOLO", nargs="?", const="WIN$AUTO",
+                    help="na conta DEMO, compra o volume mínimo e zera em seguida "
+                         "(padrão: WIN$AUTO)")
+    ck.add_argument("--yes", action="store_true", help="não pede confirmação da ordem de teste")
+    ck.set_defaults(func=cmd_check)
 
     args = parser.parse_args(argv)
     _setup_logging(args.verbose)

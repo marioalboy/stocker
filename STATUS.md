@@ -22,6 +22,15 @@
 - Custos da Clear: ver `docs/custos_clear.md` (corretagem zero; MT5 real grátis com volume
   mínimo de minicontratos e RLP ativo; demo R$ 9,90/mês).
 
+## Acesso à Clear testado (30/11/2026)
+- Projeto no Windows em `C:\projetos\stocker` (clone deste repositório), Python 3.13,
+  MetaTrader5 5.0.6231; testes passam lá também.
+- `stocker check`: conta demo `ClearInvestimentos-DEMO`, netting, Algo Trading ligado;
+  `WIN$AUTO` -> `WINZ26`, ponto R$ 0,20; servidor no horário de Brasília.
+- Ordem de teste na demo: compra e zeragem de 1 WINZ26, execução em ~17 ms.
+- Histórico disponível: `WIN$N` em M5 desde 05/2023 (limite de 99.999 barras do
+  terminal); diário (WIN e PETR4) desde 11/2021. Séries contínuas: `WIN$`, `WIN$D`, `WIN$N`.
+
 ## Próximos passos
 (A lista abaixo foi escrita para o caminho A; os itens 3 e 4, de Profit/NTSL, deixam de
 valer, e os dados históricos passam a vir do próprio MT5.)
@@ -34,5 +43,4 @@ valer, e os dados históricos passam a vir do próprio MT5.)
 5. Atualizar o README (MT5 passa a ser opcional).
 
 ## Do lado do usuário
-- Concluir a abertura da conta na Clear e instalar o MT5 (conta demo para testes).
 - Confirmar na página de custos o mínimo de minicontratos para isenção do MT5 (1 ou 5).

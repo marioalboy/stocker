@@ -76,6 +76,16 @@ copy config\config.example.yaml config\config.yaml   # edite login/servidor da d
 stocker run            # dry-run: só registra as ordens em logs/stocker.log
 ```
 
+Antes de rodar o robô, teste a conexão:
+
+```powershell
+stocker check                 # terminal, conta, contrato do WIN, cotação, histórico
+stocker check --order-test    # na DEMO: compra 1 WIN a mercado e zera em seguida
+```
+
+O `--order-test` só funciona em conta demo, sem posição aberta no ativo e após
+confirmação.
+
 Para enviar ordens na **demo**, coloque `dry_run: false` no `config/config.yaml`.
 
 Backtest a partir de um CSV (`time,open,high,low,close,volume`):

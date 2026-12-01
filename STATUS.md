@@ -99,6 +99,22 @@ rodar (`--entry-end`/`--flatten-at`):
   nível do stop. Não mudou nenhum resultado do WIN (o stop de 600 pontos quase nunca é
   atingido por salto intradiário).
 
+## Só de manhã com venda (01/12/2026)
+Mesma janela 12:00/12:30, comprado e vendido (`docs/otimizacao/adx_trend_m5_manha_12h*.md`;
+rodado com cópia do config com `allow_short: true`, pois o `optimize` segue o config).
+
+| | Walk-forward R$ 1,50 | Walk-forward R$ 3,00 | Config fixo (ADX 20/30, ATR 2,0), R$ 1,50 |
+|---|---|---|---|
+| Só comprado | R$ +5.861, Sharpe 1,47, DD R$ 1.342 | R$ +3.634, DD R$ 1.504 | R$ +6.583, PF 1,82, DD R$ 701 |
+| Dois lados | R$ +10.051, Sharpe 1,72, DD R$ 1.587 | R$ +6.853, DD R$ 1.836 | R$ +6.647, PF 1,37, DD R$ 1.215 |
+
+Config fixo por ano, R$ 1,50/lado (só comprado → dois lados): 06–12/2024 R$ -158 → +67;
+2025 R$ +2.672 → +1.514; 2026 R$ +4.069 → +5.067. Pior queda do ano quase dobra.
+- No walk-forward (parâmetros reescolhidos a cada 3 meses) a venda ajuda nos 3 anos.
+- Com os parâmetros fixos que o robô usa, a venda soma ~R$ +65 em 2,5 anos, perde em
+  2025 e quase dobra o drawdown. O ganho do walk-forward vem de outros parâmetros
+  (ADX 10/35 em 2024–2025), não do robô como está.
+
 Decisão (30/11/2026): demo só de manhã (entradas até 12:00, zeragem 12:30).
 
 ## BOVA11 em vez de WIN (30/11/2026)

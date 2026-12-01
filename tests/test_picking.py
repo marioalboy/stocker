@@ -501,3 +501,29 @@ def test_journal_export_and_backup(tmp_path):
     target = j.backup(tmp_path / "drive")
     with sqlite3.connect(target) as db:
         assert db.execute("SELECT ticker, qtd FROM sinais").fetchall() == [("PETR4", 100)]
+
+
+def test_after_entry_end_only_observes(tmp_path):
+    # AAAA3 rompe às 12:30 (barra 30): depois de entry_end, registra sem ordem
+    broker = FakeBroker({"AAAA3": _stock_day(30), "BBBB3": _stock_day(4)})
+    eng, clock = _engine(tmp_path, broker, {"AAAA3": POS, "BBBB3": POS})
+    eng.setup()
+    _run_until(eng, broker, clock, time(16, 40))
+    assert [(o["symbol"], o["side"].value) for o in broker.orders] == [
+        ("BBBB3", "buy"), ("BBBB3", "sell")]
+    sig = Journal(tmp_path).table("sinais").set_index("ticker")
+    assert sig["acao"].to_dict() == {"BBBB3": "compra", "AAAA3": "observacao"}
+    assert sig.loc["AAAA3", "hora"] == "12:30"
+    assert "sem ordem" in sig.loc["AAAA3", "motivo"]
+    res = Journal(tmp_path).table("resultados").set_index("ticker")
+    assert res.loc["AAAA3", "resultado_sim"] > 0
+    assert pd.isna(res.loc["AAAA3", "resultado_real"])
+
+
+def test_observation_can_be_turned_off(tmp_path):
+    broker = FakeBroker({"AAAA3": _stock_day(30)})
+    eng, clock = _engine(tmp_path, broker, {"AAAA3": POS}, observe_until=None)
+    eng.setup()
+    _run_until(eng, broker, clock, time(16, 40))
+    assert broker.orders == []
+    assert Journal(tmp_path).table("sinais").empty

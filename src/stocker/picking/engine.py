@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import time as time_mod
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Callable
 from zoneinfo import ZoneInfo
 
@@ -309,7 +309,7 @@ class PickingEngine:
                 continue
             self.last_bar[ticker] = last
             self._refresh_position(ticker, today)
-            if ticker in self.bought or last.time() >= self.pick.entry_end:
+            if ticker in self.bought or last.time() >= self._scan_until:
                 continue
             orr = opening_range(today, self.pick.open_time, self.pick.range_minutes)
             if orr is None:
@@ -330,7 +330,36 @@ class PickingEngine:
             log.info("ranking %s: %s", f"{candidates[0][1]:%H:%M}", ", ".join(
                 f"{c[0].ticker} {c[2].score}" for c in candidates))
         for cand in candidates:
-            self._handle_candidate(*cand)
+            if cand[1].time() >= self.pick.entry_end:
+                self._observe(*cand)
+            else:
+                self._handle_candidate(*cand)
+
+    @property
+    def _scan_until(self) -> time:
+        return self.pick.observe_until or self.pick.entry_end
+
+    def _observe(self, stock: Stock, bar_time: pd.Timestamp, ev: Evaluation, orr,
+                 prev_close: float | None) -> None:
+        """Depois de entry_end: registra (uma vez por dia) a ação que atingiria o gatilho,
+        sem ordem; o resultado simulado sai no relatório do fim do dia."""
+        ticker = stock.ticker
+        if ticker in self.signaled:
+            return
+        v, spec = self._verdict(ticker), self.specs[ticker]
+        stop = spec.round_price(ev.stop)
+        self.seq += 1
+        sid = f"{self.day:%Y%m%d}-{self.seq:02d}"
+        score = f"pontuação {ev.score}/{SCORE_MAX} ({ev.describe()})"
+        row = dict(id=sid, data=self.day.isoformat(), hora=f"{bar_time:%H:%M}", ticker=ticker,
+                   noticia=v.sentiment, relevancia=v.relevance, preco_sinal=ev.price,
+                   faixa_max=orr.high, faixa_min=orr.low, fech_anterior=prev_close,
+                   qtd=self._quantity(ev.price, stop, spec, self.pick.max_total), stop=stop,
+                   acao="observacao",
+                   motivo=f"{score}; depois das {self.pick.entry_end:%H:%M}, sem ordem")
+        self.signaled[ticker] = sid
+        log.info("%s %s observação (sem ordem): %s", ticker, f"{bar_time:%H:%M}", score)
+        self.journal.signal(row)
 
     def _verdict(self, ticker: str) -> Verdict:
         return self.verdicts.get(ticker, Verdict(UNKNOWN, "baixa", "notícias não carregadas"))
@@ -396,7 +425,7 @@ class PickingEngine:
 
     def _report(self) -> None:
         rows = self.journal.signals_of(self.day)
-        total_sim = total_real = 0.0
+        total_sim = total_real = total_obs = 0.0
         for row in rows:
             ticker = row["ticker"]
             out = {k: row[k] for k in ("id", "data", "ticker", "noticia", "relevancia", "acao")}
@@ -416,6 +445,8 @@ class PickingEngine:
                            motivo_saida_sim=ex.reason, resultado_sim=(ex.price - entry) * qty)
                 if row["acao"] == "compra":
                     total_sim += (ex.price - entry) * qty
+                elif row["acao"] == "observacao":
+                    total_obs += (ex.price - entry) * qty
             if row["acao"] == "compra" and not self.dry_run:
                 real = self._real_result(ticker, signal_bar)
                 if real:
@@ -426,6 +457,10 @@ class PickingEngine:
         log.info("fim do dia: %d sinais, %d compras; resultado das compras: simulado R$ %.2f%s",
                  len(rows), bought, total_sim,
                  "" if self.dry_run else f", real R$ {total_real:.2f}")
+        observed = sum(r["acao"] == "observacao" for r in rows)
+        if observed:
+            log.info("depois das %s (sem ordem): %d sinais, resultado simulado R$ %.2f",
+                     f"{self.pick.entry_end:%H:%M}", observed, total_obs)
         self._save_bars()
         self._backup()
 

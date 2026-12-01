@@ -44,6 +44,10 @@ class PickingConfig:
     range_minutes: int = 15
     decision_time: time = time(10, 30)  # primeira avaliação das ações (ranking)
     entry_end: time = time(12, 0)
+    # Depois de entry_end e até aqui, o robô segue avaliando e registra no diário, SEM
+    # ordem, as ações que atingiriam o gatilho (acao "observacao"), com o resultado
+    # simulado até a zeragem: para avaliar se valeria comprar à tarde. None: desliga.
+    observe_until: time | None = time(15, 30)
     min_score: int = 8               # pontuação mínima para comprar (máximo 11)
     max_risk_pct: float = 0.02       # risco até o stop por operação, fração de max_total
     market_symbol: str = "BOVA11"    # referência da força relativa
@@ -74,6 +78,9 @@ class PickingConfig:
             raise ValueError("stock_picking: é preciso news_time < entry_end e "
                              "open_time + range_minutes <= decision_time < entry_end < "
                              "flatten_at")
+        if self.observe_until is not None and not (
+                self.entry_end < self.observe_until <= self.flatten_at):
+            raise ValueError("stock_picking: é preciso entry_end < observe_until <= flatten_at")
         if not 0 < self.max_risk_pct <= 0.05:
             raise ValueError("stock_picking.max_risk_pct: entre 0 e 0,05")
         if self.budget_per_position <= 0 or self.max_total < self.budget_per_position:
@@ -83,8 +90,9 @@ class PickingConfig:
 def parse_picking(raw: dict[str, Any]) -> tuple[Config, PickingConfig]:
     raw = raw or {}
     section = dict(raw.get("stock_picking") or {})
-    for key in ("news_time", "open_time", "decision_time", "entry_end", "flatten_at"):
-        if key in section:
+    for key in ("news_time", "open_time", "decision_time", "entry_end", "observe_until",
+                "flatten_at"):
+        if section.get(key) is not None:
             section[key] = _parse_time(section[key], key)
     if section.get("stocks"):
         section["stocks"] = tuple(Stock(**s) for s in section["stocks"])

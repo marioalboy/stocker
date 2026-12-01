@@ -259,6 +259,17 @@ do dia. Sem backtest (as notícias do passado não são reproduzíveis); avalia�
 - A tabela `avaliacoes` grava a pontuação de todas as ações a cada barra; com algumas
   semanas, calibrar pesos e mínimo (fora da amostra) com os dados da demo.
 
+### Observação depois das 12:00 (a partir de 02/12/2026)
+- Pedido do usuário (01/12): durante o teste, medir se valeria comprar depois de
+  `entry_end` (12:00), para um ajuste futuro. As compras não mudam.
+- De 12:00 a `observe_until` (15:30), o robô segue avaliando com as mesmas regras e grava
+  em `sinais`, sem ordem, a ação que atingiria o gatilho (`acao = 'observacao'`, uma por
+  ação no dia, quantidade de referência com R$ 10 mil livres). O relatório das 16:30
+  simula o resultado até a zeragem (`resultados.resultado_sim`) e loga o total à parte.
+- A tabela `avaliacoes` passa a ter também as barras da tarde (calibração).
+- Comparar depois de algumas semanas: observações da tarde x compras da manhã, por
+  resultado simulado. Lembrar que à tarde sobra menos tempo até a zeragem.
+
 ### Os dois robôs na demo (a partir de 01/12/2026)
 - A tarefa do agendador (`scripts/agendador/stocker_diario.ps1`) roda em paralelo o
   stock picking e o mini-índice (`stocker run --sair-no-fim`: adx_trend M5, só comprado,

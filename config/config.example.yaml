@@ -95,6 +95,8 @@ stock_picking:
   open_time: "10:00"        # abertura do pregão de ações
   range_minutes: 15         # faixa de abertura: 10:00-10:15
   entry_end: "12:00"        # sinais só até aqui
+  observe_until: "15:30"    # até aqui registra, SEM ordem, quem atingiria o gatilho
+                            #   depois de entry_end (resultado simulado); null desliga
   flatten_at: "16:30"       # zera tudo
   budget_per_position: 5000 # R$ por compra, em lotes de 100; se 1 lote passa disso,
                             #   compra 1 lote (o MT5 da Clear não tem fracionário)

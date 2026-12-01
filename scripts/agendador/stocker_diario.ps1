@@ -1,10 +1,11 @@
 ﻿<#
 Executado pelo Agendador de Tarefas do Windows (tarefa "Stocker picking", dias úteis às
-09:00, sem depender de sessão aberta). Abre o MT5, roda o robô de stock picking até a
-zeragem e o relatório do dia (ou 18:00) e fecha o MT5.
+09:00, sem depender de sessão aberta). Abre o MT5 e roda em paralelo os dois robôs na
+mesma conta: ações (stock picking, até a zeragem e o relatório do dia) e mini-índice
+(`stocker run`, até a zeragem com a posição zerada); 18:00 no máximo. Depois fecha o MT5.
 
-Se o robô cair (MT5 ainda carregando, queda de conexão), ele é reiniciado em 1 minuto;
-o robô retoma o dia pelo diário (SQLite). Log em logs\agendador-AAAA-MM-DD.log.
+Se um robô cair (MT5 ainda carregando, queda de conexão), ele é reiniciado em 1 minuto;
+o de ações retoma o dia pelo diário (SQLite). Log em logs\agendador-AAAA-MM-DD.log.
 #>
 param(
     [string]$Terminal = "C:\Program Files\Clear Investimentos MT5 Terminal\terminal64.exe",
@@ -50,22 +51,46 @@ try {
     }
 
     $py = Join-Path $root ".venv\Scripts\python.exe"
-    $tentativa = 0
-    while ($true) {
-        $tentativa++
-        $out = Join-Path $root "logs\picking-$hoje-$tentativa.out.log"
-        $err = Join-Path $root "logs\picking-$hoje-$tentativa.err.log"
-        Write-Log "robô: tentativa $tentativa"
-        $p = Start-Process -FilePath $py -ArgumentList "-m", "stocker", "picking", "--sair-no-fim" `
-            -WorkingDirectory $root -NoNewWindow -PassThru -Wait `
-            -RedirectStandardOutput $out -RedirectStandardError $err
-        Write-Log ("robô terminou com código {0}" -f $p.ExitCode)
-        if ($p.ExitCode -eq 0) { break }
-        if ((Get-Date) -ge [datetime]::ParseExact($Limite, "HH:mm", $null)) {
-            Write-Log "passou de $Limite; não reinicia"
-            break
+    $limiteHora = [datetime]::ParseExact($Limite, "HH:mm", $null)
+    # Os dois robôs em paralelo, na mesma conta: ações (picking) e mini-índice (run).
+    $robos = @(
+        @{ Nome = "picking"; Args = @("-m", "stocker", "picking", "--sair-no-fim") },
+        @{ Nome = "win"; Args = @("-m", "stocker", "run", "--sair-no-fim") }
+    )
+    foreach ($r in $robos) { $r.Tentativa = 0; $r.Proc = $null; $r.Fim = $false; $r.Proxima = Get-Date }
+
+    function Start-Robo($r) {
+        $r.Tentativa++
+        $n = $r.Tentativa
+        $out = Join-Path $root ("logs\{0}-{1}-{2}.out.log" -f $r.Nome, $hoje, $n)
+        $err = Join-Path $root ("logs\{0}-{1}-{2}.err.log" -f $r.Nome, $hoje, $n)
+        $r.Proc = Start-Process -FilePath $py -ArgumentList $r.Args -WorkingDirectory $root `
+            -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+        $null = $r.Proc.Handle  # guarda o handle para ler o código de saída depois
+        Write-Log ("{0}: tentativa {1} (pid {2})" -f $r.Nome, $n, $r.Proc.Id)
+    }
+
+    while (($robos | Where-Object { -not $_.Fim }).Count -gt 0) {
+        foreach ($r in $robos) {
+            if ($r.Fim) { continue }
+            if ($null -eq $r.Proc) {
+                if ((Get-Date) -ge $r.Proxima) { Start-Robo $r }
+                continue
+            }
+            if (-not $r.Proc.HasExited) { continue }
+            $codigo = $r.Proc.ExitCode
+            Write-Log ("{0} terminou com código {1}" -f $r.Nome, $codigo)
+            $r.Proc = $null
+            if ($codigo -eq 0) {
+                $r.Fim = $true
+            } elseif ((Get-Date) -ge $limiteHora) {
+                Write-Log ("{0}: passou de {1}; não reinicia" -f $r.Nome, $Limite)
+                $r.Fim = $true
+            } else {
+                $r.Proxima = (Get-Date).AddSeconds(60)
+            }
         }
-        Start-Sleep -Seconds 60
+        Start-Sleep -Seconds 5
     }
 } catch {
     Write-Log ("erro: {0}" -f $_)

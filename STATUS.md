@@ -227,6 +227,32 @@ do dia. Sem backtest (as notícias do passado não são reproduzíveis); avalia�
   notícia" acumula amostra mais rápido.
 - Falta: chave da API da Anthropic (`ANTHROPIC_API_KEY`) no Windows.
 
+### Regra 2: ranking por pontuação (vale a partir de 01/12/2026)
+- Motivo: os estudos de gráfico (docs/picking) mostraram que comprar o primeiro
+  rompimento não bate o BOVA11; o componente mais forte foi a força relativa, e momento
+  venceu "comprar abaixo da média" (descartado pelo usuário). O usuário quer "atrasar a
+  compra a comprar errado" e não esperar até 12:00 se a ação já atingiu o gatilho.
+- Regra (detalhes no docstring de `picking/rules.py`): elimina fora da tendência (MM50),
+  notícia negativa, preço na faixa, stop > 3%; pontua força relativa 60d x BOVA11 (3),
+  espaço ≥ 2R, volume da faixa ≥ 1,5x, VWAP, abertura, gap moderado, perto da máxima
+  (1 cada), notícia positiva (1/2); compra ≥ 8 de 11 a partir das 10:30, a melhor
+  primeiro; risco ≤ 2% de R$ 10 mil por operação. Classificador: proventos, OPA e
+  recomendações passam a neutra/baixa.
+- Pesos e mínimo escolhidos a priori, NÃO calibrados. Com as barras reais de 30/11 às
+  10:30: 19 de 74 ações em tendência; 3 com 8 pontos (GGBR4, TIMS3, GOAU4).
+- A tabela `avaliacoes` grava a pontuação de todas as ações a cada barra; com algumas
+  semanas, calibrar pesos e mínimo (fora da amostra) com os dados da demo.
+
+### Os dois robôs na demo (a partir de 01/12/2026)
+- A tarefa do agendador (`scripts/agendador/stocker_diario.ps1`) roda em paralelo o
+  stock picking e o mini-índice (`stocker run --sair-no-fim`: adx_trend M5, só comprado,
+  entradas até 12:00, zeragem 12:30). Cada um é reiniciado se cair; o MT5 fecha quando
+  os dois terminam.
+- Mesma conta, mesmo `magic` (260001). As posições são por ativo, então um robô não mexe
+  na do outro. Mas as duas paradas do dia (R$ 300 cada) olham o patrimônio da CONTA: a
+  perda de um robô conta para o outro, e um prejuízo de R$ 300 somando os dois para os
+  dois no dia.
+
 ## Próximos passos
 (A lista abaixo foi escrita para o caminho A; os itens 3 e 4, de Profit/NTSL, deixam de
 valer, e os dados históricos passam a vir do próprio MT5.)

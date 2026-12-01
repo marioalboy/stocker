@@ -82,7 +82,7 @@ def cmd_run(args) -> int:
 
     config = load_config(args.config)
     broker = MT5Broker(config.mt5, allow_live=config.live_unlocked)
-    Engine(config, broker).run(poll_seconds=args.poll)
+    Engine(config, broker).run(poll_seconds=args.poll, exit_at_end_of_day=args.sair_no_fim)
     return 0
 
 
@@ -438,6 +438,9 @@ def main(argv: list[str] | None = None) -> int:
 
     run = sub.add_parser("run", help="roda o robô conectado ao MT5")
     run.add_argument("--poll", type=float, default=5.0, help="segundos entre ciclos")
+    run.add_argument("--sair-no-fim", action="store_true",
+                     help="encerra depois da zeragem com tudo zerado (ou às 18:00); "
+                          "para o agendador do Windows")
     run.set_defaults(func=cmd_run)
 
     bt = sub.add_parser("backtest", help="backtest a partir de um CSV de barras")

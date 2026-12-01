@@ -17,8 +17,9 @@ from stocker.picking.engine import PickingEngine
 from stocker.picking.journal import Journal
 from stocker.picking.news import (NewsItem, Stock, google_news_url, parse_cvm_ipe,
                                   parse_google_rss, previous_session_close)
-from stocker.picking.rules import (OpeningRange, is_breakout, lot_quantity, news_allows,
-                                   opening_range, position_size, simulate_trade)
+from stocker.picking.rules import (DailyContext, OpeningRange, cap_by_risk, daily_context,
+                                   evaluate, lot_quantity, opening_range, position_size,
+                                   simulate_trade)
 from stocker.picking.universe import ibovespa_stocks, parse_portfolio
 
 from fakes import FakeBroker
@@ -149,20 +150,56 @@ def test_opening_range_waits_for_last_bar_of_range():
     assert orr.end == pd.Timestamp(f"{DAY} 10:15")
 
 
-def test_breakout_needs_range_high_and_previous_close():
-    orr = OpeningRange(20.15, 19.95, 20.0, 0, pd.Timestamp(f"{DAY} 10:15"))
-    assert is_breakout(20.4, orr, prev_close=20.0)
-    assert not is_breakout(20.4, orr, prev_close=21.0)  # dia ainda abaixo do fechamento
-    assert not is_breakout(20.1, orr, prev_close=19.0)
+def _daily(last_close=20.0, first_close=14.0, n=130, end=None):
+    """Barras D1 dos pregões anteriores a DAY, indo de `first_close` a `last_close`."""
+    idx = pd.bdate_range(end=end or (DAY - timedelta(days=1)), periods=n)
+    c = pd.Series([first_close + (last_close - first_close) * i / (n - 1) for i in range(n)],
+                  index=idx)
+    return pd.DataFrame({"open": c, "high": c + 0.1, "low": c - 0.1, "close": c,
+                         "volume": 1e6})
 
 
-def test_lot_quantity_and_news_filter():
+CTX = DailyContext(prev_close=20.0, ma50=18.0, ma50_before=17.5, ret60=0.10,
+                   resistance=20.1, or_volume_avg=2500.0)
+
+
+def test_daily_context_from_history():
+    m5 = pd.concat([_bars(DAY - timedelta(days=d), [20.0] * 6) for d in range(1, 8)])
+    ctx = daily_context(_daily(), m5, DAY, time(10), 15)
+    assert ctx.prev_close == pytest.approx(20.0) and ctx.ma50 < 20.0
+    assert ctx.ma50 > ctx.ma50_before and ctx.ret60 > 0
+    assert ctx.resistance == pytest.approx(20.1)
+    assert ctx.or_volume_avg == pytest.approx(3000.0)  # 3 barras de 1.000 na faixa
+    assert daily_context(_daily(n=40), m5, DAY, time(10), 15) is None  # pouco histórico
+
+
+def test_evaluate_scores_and_blocks():
+    bars = _bars(DAY, [20.0, 20.1, 20.0, 20.3, 20.4], prev=20.0)
+    orr = opening_range(bars, time(10), 15)
+    ev = evaluate(bars, orr, CTX, market_ret60=0.02, sentiment="positiva", relevance="alta")
+    assert ev.block is None and ev.stop == pytest.approx(19.95)
+    assert ev.points == {"forca_relativa": 3, "espaco": 1, "volume": 0, "vwap": 1,
+                         "abertura": 1, "gap": 1, "maxima": 1, "noticia": 2}
+    assert ev.score == 10 and ev.rs_margin == pytest.approx(0.08)
+    # sem notícia e mais fraca que o mercado
+    ev = evaluate(bars, orr, CTX, market_ret60=0.20, sentiment="neutra", relevance="alta")
+    assert ev.score == 5 and ev.points["forca_relativa"] == 0
+    # eliminações
+    assert evaluate(bars, orr, CTX, 0.02, "negativa", "alta").block == "notícia negativa"
+    down = DailyContext(20.0, 21.0, 21.5, -0.1, 25.0, None)
+    assert evaluate(bars, orr, down, 0.02, "positiva", "alta").block.startswith("fora da tend")
+    inside = _bars(DAY, [20.0, 20.1, 20.0, 20.1], prev=20.0)
+    assert evaluate(inside, opening_range(inside, time(10), 15), CTX, 0.02, "positiva",
+                    "alta").block == "na faixa de abertura ou abaixo"
+    assert evaluate(bars, orr, None, 0.02, "positiva", "alta").block == "sem histórico diário"
+
+
+def test_lot_quantity_and_risk_cap():
     assert lot_quantity(16.9, 5000, 100) == 200
     assert lot_quantity(42.1, 5000, 100) == 100
     assert lot_quantity(57.0, 5000, 100) == 0
-    assert news_allows("positiva", "media", "media")
-    assert not news_allows("positiva", "baixa", "media")
-    assert not news_allows("neutra", "alta", "media")
+    assert cap_by_risk(300, 20.0, 19.0, 100, 200) == 200  # R$ 1 de risco por ação
+    assert cap_by_risk(100, 20.0, 17.0, 100, 200) == 0
 
 
 def test_simulate_trade_stop_with_gap_fills_at_open():
@@ -200,6 +237,10 @@ def test_config_defaults_and_overrides():
         PickingConfig(entry_end=time(9, 30))
     with pytest.raises(ValueError):
         PickingConfig(budget_per_position=6000, max_total=5000)
+    with pytest.raises(ValueError):
+        PickingConfig(decision_time=time(10, 10))  # antes do fim da faixa
+    assert parse_picking({"stock_picking": {"decision_time": "10:45", "min_score": 9}})[1] \
+        .decision_time == time(10, 45)
 
 
 # -- universo (Ibovespa) ------------------------------------------------------------
@@ -274,6 +315,12 @@ class FakeClassifier:
 
 
 def _engine(tmp_path, broker, verdicts, dry_run=False, **pick_kw):
+    """Sem barras D1 informadas: cada ação em alta até o fechamento de ontem (mais forte
+    que o BOVA11, que fica parado)."""
+    for t, df in broker.bars.items():
+        last = float(df["close"].iloc[0])  # fechamento do pregão anterior
+        broker.daily.setdefault(t, _daily(last, 0.7 * last))
+    broker.daily.setdefault("BOVA11", _daily(100.0, 100.0))
     stocks = tuple(Stock(t, t) for t in broker.bars)
     pick = PickingConfig(journal_dir=str(tmp_path), **pick_kw)
     clock = {"now": datetime(2026, 12, 1, 9, 0, tzinfo=TZ)}
@@ -297,27 +344,39 @@ POS = Verdict("positiva", "alta", "boa notícia")
 NEU = Verdict("neutra", "baixa", "sem notícias")
 
 
-def test_full_day_buys_positive_news_up_to_total_limit(tmp_path):
+def test_full_day_ranks_by_score_up_to_total_limit(tmp_path):
     broker = FakeBroker({"AAAA3": _stock_day(4), "BBBB3": _stock_day(3), "CCCC3": _stock_day(5),
-                         "DDDD3": _stock_day(6), "EEEE3": _stock_day(7)})
+                         "DDDD3": _stock_day(6), "EEEE3": _stock_day(7), "FFFF3": _stock_day(3),
+                         "GGGG3": _stock_day(3)},
+                        daily={"FFFF3": _daily(20.0, 26.0)})  # F em queda nos dias anteriores
     eng, clock = _engine(tmp_path, broker, {"AAAA3": POS, "BBBB3": NEU, "CCCC3": POS,
-                                            "DDDD3": POS, "EEEE3": POS})
+                                            "DDDD3": POS, "EEEE3": POS, "FFFF3": POS,
+                                            "GGGG3": Verdict("negativa", "alta", "ruim")})
     eng.setup()
     clock["now"] = clock["now"].replace(minute=0, second=10)
     _run_until(eng, broker, clock, time(16, 40))
 
-    # A e C: 200 cada (R$ 4.080 cada); para D e E sobram R$ 1.840 e 1 lote custa ~R$ 2.040
+    # 10:30: A e C (pontuação 10) passam na frente de B (8, sem notícia), que rompeu antes;
+    # 200 cada (~R$ 4.080); para B, D e E sobram ~R$ 1.840 e 1 lote custa ~R$ 2.040
     buys = [(o["symbol"], o["volume"]) for o in broker.orders if o["side"].value == "buy"]
     assert buys == [("AAAA3", 200), ("CCCC3", 200)]
     assert broker.orders[0]["sl"] == pytest.approx(19.95)
     assert all(v == 0 for v in broker.positions.values())
 
     sig = Journal(tmp_path).table("sinais").set_index("ticker")
-    assert sig["acao"].to_dict() == {"BBBB3": "registro", "AAAA3": "compra", "CCCC3": "compra",
+    assert sig["acao"].to_dict() == {"AAAA3": "compra", "CCCC3": "compra", "BBBB3": "registro",
                                      "DDDD3": "registro", "EEEE3": "registro"}
-    assert sig.loc["DDDD3", "motivo"].startswith("limite total de R$ 10,000")
-    assert sig.loc["BBBB3", "motivo"] == "notícia neutra/baixa"
+    assert sig.loc["AAAA3", "motivo"].startswith("pontuação 10/11 (forca_relativa+3")
+    assert sig.loc["BBBB3", "motivo"].startswith("pontuação 8/11")
+    assert "sem capital" in sig.loc["DDDD3", "motivo"]
     assert sig.loc["DDDD3", "qtd"] == 200  # quantidade de referência para a simulação
+
+    ev = Journal(tmp_path).table("avaliacoes")
+    first = ev[ev["hora"] == "10:25"].set_index("ticker")
+    assert first.loc["FFFF3", "eliminada"] == "fora da tendência (MM50)"
+    assert first.loc["GGGG3", "eliminada"] == "notícia negativa"
+    assert first.loc["DDDD3", "eliminada"] == "na faixa de abertura ou abaixo"
+    assert first.loc["AAAA3", "pontuacao"] == 10
 
     res = Journal(tmp_path).table("resultados").set_index("ticker")
     assert len(res) == 5
@@ -325,7 +384,7 @@ def test_full_day_buys_positive_news_up_to_total_limit(tmp_path):
     assert res.loc["BBBB3", "motivo_saida_sim"] == "zeragem"
     assert pd.isna(res.loc["BBBB3", "resultado_real"])  # só registrado
     cls = Journal(tmp_path).table("classificacoes")
-    assert set(cls["ticker"]) == {"AAAA3", "BBBB3", "CCCC3", "DDDD3", "EEEE3"}
+    assert set(cls["ticker"]) == {"AAAA3", "BBBB3", "CCCC3", "DDDD3", "EEEE3", "FFFF3", "GGGG3"}
     bars = Journal(tmp_path).table("barras")
     assert set(bars["ticker"]) == set(cls["ticker"]) and len(bars) > 5 * 60
 
@@ -437,7 +496,7 @@ def test_journal_export_and_backup(tmp_path):
     paths = j.export_csv(tmp_path / "export")
     sig = pd.read_csv(tmp_path / "export" / "sinais.csv", sep=";", decimal=",",
                       encoding="utf-8-sig")
-    assert sig.loc[0, "preco_entrada"] == 42.15 and len(paths) == 6
+    assert sig.loc[0, "preco_entrada"] == 42.15 and len(paths) == 7
 
     target = j.backup(tmp_path / "drive")
     with sqlite3.connect(target) as db:

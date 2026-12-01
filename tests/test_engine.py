@@ -82,6 +82,17 @@ def test_no_entries_outside_window_but_flattens_at_close():
     assert broker.positions["WINZ26"] == 0
 
 
+def test_day_finished_after_flatten_with_no_position():
+    broker = FakeBroker({"WINZ26": make_bars(UP)})
+    eng, clock = engine(config(), broker)
+    eng.step()
+    assert broker.positions["WINZ26"] == 1 and not eng.day_finished()
+    clock["now"] = clock["now"].replace(hour=17, minute=46)
+    assert not eng.day_finished()  # ainda posicionado
+    eng.step()  # zeragem
+    assert eng.day_finished()
+
+
 def test_daily_loss_halts_and_flattens():
     broker = FakeBroker({"WINZ26": make_bars(UP)})
     eng, _ = engine(config(), broker)

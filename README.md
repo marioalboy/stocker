@@ -152,16 +152,25 @@ como reproduzir as notícias do passado). As regras são fixas e estão em
    PETR4 e não PETR3, a de maior peso). Se a B3 falhar, usa a última carteira salva.
 1. Às 09:40, busca as notícias de cada ação desde o fechamento anterior (Google Notícias
    e fatos relevantes / comunicados da CVM) e o Claude classifica cada uma em positiva,
-   negativa ou neutra, com relevância alta, media ou baixa.
-2. Faixa de abertura: 10:00–10:15. Sinal: primeira barra M5 que fecha acima da máxima da
-   faixa e acima do fechamento anterior, até 12:00.
-3. Compra só com notícia positiva de relevância media ou alta; stop na mínima da faixa
-   (máx. 3% do preço); cada compra em lotes de 100 até R$ 5 mil (se 1 lote passa disso,
-   compra 1 lote: o MT5 da Clear não tem o fracionário); quantas posições couberem, com
-   as abertas somando no máximo R$ 10 mil (a que sai no stop libera o capital); zera às
-   16:30; para no dia se perder R$ 300.
-4. Os sinais sem notícia boa são só registrados, com o resultado simulado, para comparar
-   no fim do teste se a notícia ajuda.
+   negativa ou neutra, com relevância alta, media ou baixa (proventos, OPA e
+   recomendações de analistas não contam como notícia boa).
+2. Faixa de abertura: 10:00–10:15. A partir das 10:30, a cada barra M5 até 12:00, todas
+   as ações são avaliadas. Eliminadas: fora da tendência (fechamento anterior abaixo da
+   MM50 diária, ou MM50 caindo), notícia negativa, preço ainda na faixa, stop (mínima da
+   faixa) a mais de 3%.
+3. Pontuação (máx. 11): força relativa de 60 pregões contra o BOVA11 3; espaço até a
+   máxima de 120 pregões ≥ 2x o risco 1; volume da faixa ≥ 1,5x o usual 1; acima da VWAP
+   1; acima da abertura 1; gap entre -1% e +3% 1; no terço de cima do dia 1; notícia
+   positiva media 1 / alta 2. Compra as de pontuação ≥ `min_score` (8), da maior para a
+   menor; nenhuma chegou lá, não compra.
+4. Lotes de 100 até R$ 5 mil por ação (1 lote se passa disso e couber: o MT5 da Clear
+   não tem o fracionário); abertas somando no máximo R$ 10 mil (a que sai no stop libera
+   o capital); risco até o stop ≤ 2% do total por operação; zera às 16:30; para no dia
+   se a conta perder R$ 300. As candidatas sem capital são registradas, com o resultado
+   simulado.
+
+Os pesos não foram calibrados: a tabela `avaliacoes` do diário grava a pontuação de todas
+as ações a cada barra, para calibrar com os dados da demo.
 
 O Claude precisa da chave da API da Anthropic na variável de ambiente `ANTHROPIC_API_KEY`
 (nunca em arquivo). Para gravá-la no Windows sem que ela apareça no histórico do
@@ -177,7 +186,8 @@ stocker picking                  # o robô (usa dry_run do config: false = orden
 
 O diário fica num banco SQLite, `diario/stocker.db`, com as tabelas `universo`,
 `noticias` (cada notícia: fonte, horário, título, link), `classificacoes` (o que o Claude
-recebeu e respondeu, com tokens), `sinais` (cada rompimento, comprado ou não e por quê),
+recebeu e respondeu, com tokens), `avaliacoes` (pontuação de cada ação a cada barra),
+`sinais` (cada candidata acima do mínimo, comprada ou não e por quê),
 `resultados` (real e simulado de cada sinal, gravados após a zeragem) e `barras` (M5 do
 dia de todo o universo, para testar outras regras depois). Reiniciar o robô no meio do
 dia não repete sinais nem chama a API de novo.

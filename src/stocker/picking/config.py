@@ -4,7 +4,7 @@ allow_live e dry_run são os mesmos do robô do WIN."""
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import time
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -42,7 +42,11 @@ class PickingConfig:
     news_time: time = time(9, 40)  # busca e classifica as notícias a partir deste horário
     open_time: time = time(10, 0)
     range_minutes: int = 15
+    decision_time: time = time(10, 30)  # primeira avaliação das ações (ranking)
     entry_end: time = time(12, 0)
+    min_score: int = 8               # pontuação mínima para comprar (máximo 11)
+    max_risk_pct: float = 0.02       # risco até o stop por operação, fração de max_total
+    market_symbol: str = "BOVA11"    # referência da força relativa
     flatten_at: time = time(16, 30)
     # Tamanho de cada compra: até budget_per_position, em lotes de 100. Se um lote passa
     # disso, compra 1 lote mesmo assim, desde que caiba no total. As posições abertas
@@ -62,10 +66,16 @@ class PickingConfig:
     def __post_init__(self):
         if self.min_relevance not in RELEVANCES:
             raise ValueError(f"stock_picking.min_relevance: use um de {RELEVANCES}")
+        range_end = (datetime.combine(date.min, self.open_time)
+                     + timedelta(minutes=self.range_minutes)).time()
         if not (self.news_time < self.entry_end
-                and self.open_time < self.entry_end < self.flatten_at):
+                and self.open_time < range_end <= self.decision_time < self.entry_end
+                < self.flatten_at):
             raise ValueError("stock_picking: é preciso news_time < entry_end e "
-                             "open_time < entry_end < flatten_at")
+                             "open_time + range_minutes <= decision_time < entry_end < "
+                             "flatten_at")
+        if not 0 < self.max_risk_pct <= 0.05:
+            raise ValueError("stock_picking.max_risk_pct: entre 0 e 0,05")
         if self.budget_per_position <= 0 or self.max_total < self.budget_per_position:
             raise ValueError("stock_picking: é preciso 0 < budget_per_position <= max_total")
 
@@ -73,7 +83,7 @@ class PickingConfig:
 def parse_picking(raw: dict[str, Any]) -> tuple[Config, PickingConfig]:
     raw = raw or {}
     section = dict(raw.get("stock_picking") or {})
-    for key in ("news_time", "open_time", "entry_end", "flatten_at"):
+    for key in ("news_time", "open_time", "decision_time", "entry_end", "flatten_at"):
         if key in section:
             section[key] = _parse_time(section[key], key)
     if section.get("stocks"):

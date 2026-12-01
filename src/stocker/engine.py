@@ -20,6 +20,7 @@ from .strategy import Strategy, build_strategy
 log = logging.getLogger(__name__)
 
 MIN_LIVE_BARS = 500  # barras buscadas a cada ciclo, no mínimo (ver _step_slot)
+HARD_STOP = datetime.strptime("18:00", "%H:%M").time()  # limite para encerrar sozinho
 
 
 def _sign(x: float) -> int:
@@ -200,13 +201,27 @@ class Engine:
                  slot.symbol, f"{bars.index[-1]:%Y-%m-%d %H:%M}", f"{bars['close'].iloc[-1]:g}",
                  target, current, desired, f" | {indicators}" if indicators else "")
 
-    def run(self, poll_seconds: float = 5.0) -> None:
+    def day_finished(self) -> bool:
+        """Passou da zeragem e todos os ativos (todos de day trade) estão zerados; ou 18:00."""
+        now = self.clock()
+        if now.time() >= HARD_STOP:
+            return True
+        if not self.risk.is_flatten_time(now) or not all(s.cfg.day_trade for s in self.slots):
+            return False
+        return all(abs(self._position(s.symbol)) < 1e-9 for s in self.slots)
+
+    def run(self, poll_seconds: float = 5.0, exit_at_end_of_day: bool = False) -> None:
         self.setup()
-        log.info("robô rodando (%s); Ctrl+C para parar",
-                 "dry-run" if self.config.dry_run else "enviando ordens")
+        log.info("robô rodando (%s); %s",
+                 "dry-run" if self.config.dry_run else "enviando ordens",
+                 "encerra depois da zeragem do dia" if exit_at_end_of_day
+                 else "Ctrl+C para parar")
         try:
             while True:
                 self.step()
+                if exit_at_end_of_day and self.day_finished():
+                    log.info("fim do dia: posições zeradas; encerrando")
+                    break
                 time_mod.sleep(poll_seconds)
         except KeyboardInterrupt:
             log.info("interrompido pelo usuário; posições abertas foram mantidas")

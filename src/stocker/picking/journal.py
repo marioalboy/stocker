@@ -46,9 +46,14 @@ CREATE TABLE IF NOT EXISTS resultados (
 CREATE TABLE IF NOT EXISTS barras (
     ticker TEXT, hora TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL,
     PRIMARY KEY (ticker, hora));
+CREATE TABLE IF NOT EXISTS avaliacoes (
+    data TEXT, hora TEXT, ticker TEXT, preco REAL, stop REAL, pontuacao INTEGER,
+    eliminada TEXT, pontos TEXT, forca_relativa REAL,
+    PRIMARY KEY (data, hora, ticker));
 """
 
-TABLES = ("universo", "noticias", "classificacoes", "sinais", "resultados", "barras")
+TABLES = ("universo", "noticias", "classificacoes", "sinais", "resultados", "barras",
+          "avaliacoes")
 DB_NAME = "stocker.db"
 
 
@@ -126,6 +131,16 @@ class Journal:
     def results_done(self, day: date) -> bool:
         return self.db.execute("SELECT 1 FROM resultados WHERE data = ? LIMIT 1",
                                (day.isoformat(),)).fetchone() is not None
+
+    def save_evaluations(self, rows: list[dict]) -> None:
+        """Avaliação de cada ação a cada barra (para calibrar os pesos depois)."""
+        if not rows:
+            return
+        with self.db:
+            self.db.executemany(
+                "INSERT OR REPLACE INTO avaliacoes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [(r["data"], r["hora"], r["ticker"], r["preco"], r["stop"], r["pontuacao"],
+                  r["eliminada"], r["pontos"], r["forca_relativa"]) for r in rows])
 
     def save_bars(self, ticker: str, bars: pd.DataFrame) -> None:
         with self.db:

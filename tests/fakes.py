@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import pandas as pd
 
-from stocker.broker import AccountInfo, Broker, Deal, OrderResult, Side, SymbolSpec
+from stocker.broker import AccountInfo, Broker, BrokerError, Deal, OrderResult, Side, SymbolSpec
 
 
 class FakeBroker(Broker):
     """Corretora em memória para testes: executa tudo no último preço."""
 
-    def __init__(self, bars: dict[str, pd.DataFrame], is_demo: bool = True, equity: float = 10_000):
+    def __init__(self, bars: dict[str, pd.DataFrame], is_demo: bool = True, equity: float = 10_000,
+                 daily: dict[str, pd.DataFrame] | None = None):
         self.bars = bars
+        self.daily = daily or {}  # barras D1 (dias anteriores), por ativo
         self.cursor = {s: len(df) for s, df in bars.items()}
         self.is_demo = is_demo
         self.equity = equity
@@ -33,6 +35,10 @@ class FakeBroker(Broker):
         return SymbolSpec(symbol, 0.01, 100, 100, 100_000)
 
     def closed_bars(self, symbol, timeframe, count):
+        if timeframe == "D1" and symbol in self.daily:
+            return self.daily[symbol].iloc[-count:]
+        if symbol not in self.bars:
+            raise BrokerError(f"sem barras para {symbol}")
         df = self.bars[symbol].iloc[: self.cursor[symbol]]
         return df.iloc[-count:]
 

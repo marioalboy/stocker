@@ -17,14 +17,16 @@ from .classify import UNKNOWN, NewsClassifier, Verdict
 from .config import PickingConfig, resolve_stocks
 from .journal import Journal
 from .news import Stock, collect_news, previous_session_close
-from .rules import (RELEVANCE_RANK, is_breakout, news_allows, opening_range, position_size,
-                    simulate_trade)
+from .rules import (SCORE_MAX, DailyContext, Evaluation, cap_by_risk, daily_context, evaluate,
+                    opening_range, position_size, simulate_trade)
 
 log = logging.getLogger(__name__)
 
 HARD_STOP = datetime.strptime("18:00", "%H:%M").time()  # limite para encerrar sozinho
 
 BARS = 200  # o dia de hoje (~85 barras M5) e o fim do pregão anterior
+DAILY_BARS = 130   # MM50 de 10 pregões antes, retorno de 60 e resistência de 120 pregões
+HISTORY_M5 = 2500  # ~25 pregões de M5: volume médio da faixa de abertura
 
 
 class PickingEngine:
@@ -76,12 +78,41 @@ class PickingEngine:
                  " ".join(s.ticker for s in self.stocks))
         self.journal.save_universe(day, self.stocks)
 
+    def _load_context(self, day: date) -> None:
+        """Médias, força relativa, resistência e volume usual da abertura de cada ação."""
+        self.contexts: dict[str, DailyContext | None] = {}
+        self.market_ret60: float | None = None
+        try:
+            self.broker.symbol_spec(self.pick.market_symbol)  # põe no Market Watch
+            m = self.broker.closed_bars(self.pick.market_symbol, "D1", DAILY_BARS)
+            m = m[m.index.normalize() < pd.Timestamp(day)]
+            self.market_ret60 = float(m["close"].iloc[-1] / m["close"].iloc[-61] - 1)
+        except (BrokerError, IndexError) as exc:
+            log.warning("sem força relativa hoje (%s indisponível: %s)",
+                        self.pick.market_symbol, exc)
+        for stock in self.stocks:
+            try:
+                d1 = self.broker.closed_bars(stock.ticker, "D1", DAILY_BARS)
+                m5 = self.broker.closed_bars(stock.ticker, self.pick.timeframe, HISTORY_M5)
+                self.contexts[stock.ticker] = daily_context(
+                    d1, m5, day, self.pick.open_time, self.pick.range_minutes)
+            except BrokerError as exc:
+                log.warning("%s: sem histórico diário: %s", stock.ticker, exc)
+                self.contexts[stock.ticker] = None
+        ok = sum(c is not None for c in self.contexts.values())
+        trend = sum(c is not None and c.prev_close > c.ma50 > c.ma50_before
+                    for c in self.contexts.values())
+        log.info("contexto diário: %d de %d ações com histórico, %d em tendência de alta; "
+                 "%s 60 pregões: %s", ok, len(self.stocks), trend, self.pick.market_symbol,
+                 "?" if self.market_ret60 is None else f"{self.market_ret60:+.1%}")
+
     def _new_day(self, day: date) -> None:
         self.day = day
         self._load_universe(day)
+        self._load_context(day)
         self.verdicts: dict[str, Verdict] = {}
         self.news_done = False
-        self.signaled: set[str] = set()
+        self.signaled: dict[str, str] = {}  # ticker -> id do sinal registrado hoje
         self.bought: dict[str, dict] = {}
         self.closed: set[str] = set()
         self.last_bar: dict[str, pd.Timestamp] = {}
@@ -91,7 +122,7 @@ class PickingEngine:
         self.start_equity = self.broker.account().equity
         self.seq = 0
         for row in self.journal.signals_of(day):  # robô reiniciado no meio do dia
-            self.signaled.add(row["ticker"])
+            self.signaled[row["ticker"]] = row["id"]
             self.seq = max(self.seq, int(row["id"].split("-")[1]))
             if row["acao"] == "compra":
                 self.bought[row["ticker"]] = row
@@ -117,7 +148,7 @@ class PickingEngine:
                 self._report()
                 self.reported = True
             return
-        if t < self.range_end:
+        if t < self.pick.decision_time:
             return
         self._check_loss()
         # Varre as ações no primeiro minuto de cada barra de 5 minutos (tempo para a barra
@@ -261,7 +292,8 @@ class PickingEngine:
         return bars[days == day], (float(before["close"].iloc[-1]) if len(before) else None)
 
     def _scan(self) -> None:
-        candidates = []
+        """Avalia todas as ações na última barra fechada e compra as melhores (ranking)."""
+        candidates, evaluations = [], []
         for stock in self.stocks:
             ticker = stock.ticker
             try:
@@ -277,61 +309,62 @@ class PickingEngine:
                 continue
             self.last_bar[ticker] = last
             self._refresh_position(ticker, today)
-            if ticker in self.signaled:
+            if ticker in self.bought or last.time() >= self.pick.entry_end:
                 continue
             orr = opening_range(today, self.pick.open_time, self.pick.range_minutes)
             if orr is None:
                 continue
-            fresh = today[(today.index >= orr.end) & (today.index.time < self.pick.entry_end)]
-            if seen is not None:
-                fresh = fresh[fresh.index > seen]
-            for t, bar in fresh.iterrows():
-                if is_breakout(float(bar["close"]), orr, prev_close):
-                    candidates.append((stock, t, float(bar["close"]), orr, prev_close, t != last))
-                    break
-
-        def priority(c):
-            v = self._verdict(c[0].ticker)
-            ok = news_allows(v.sentiment, v.relevance, self.pick.min_relevance)
-            return (not ok, -RELEVANCE_RANK.get(v.relevance, 0), -(c[2] / c[3].high))
-
-        for cand in sorted(candidates, key=priority):
-            self._handle_signal(*cand)
+            v = self._verdict(ticker)
+            ev = evaluate(today, orr, self.contexts.get(ticker), self.market_ret60,
+                          v.sentiment, v.relevance, self.pick.max_stop_pct,
+                          self.pick.min_relevance)
+            evaluations.append(dict(data=self.day.isoformat(), hora=f"{last:%H:%M}",
+                                    ticker=ticker, preco=ev.price, stop=ev.stop,
+                                    pontuacao=ev.score, eliminada=ev.block,
+                                    pontos=ev.describe(), forca_relativa=ev.rs_margin))
+            if ev.block is None and ev.score >= self.pick.min_score:
+                candidates.append((stock, last, ev, orr, prev_close))
+        self.journal.save_evaluations(evaluations)
+        candidates.sort(key=lambda c: (-c[2].score, -c[2].rs_margin, c[0].ticker))
+        if candidates:
+            log.info("ranking %s: %s", f"{candidates[0][1]:%H:%M}", ", ".join(
+                f"{c[0].ticker} {c[2].score}" for c in candidates))
+        for cand in candidates:
+            self._handle_candidate(*cand)
 
     def _verdict(self, ticker: str) -> Verdict:
         return self.verdicts.get(ticker, Verdict(UNKNOWN, "baixa", "notícias não carregadas"))
 
-    def _handle_signal(self, stock: Stock, bar_time: pd.Timestamp, close: float, orr,
-                       prev_close: float | None, stale: bool) -> None:
-        ticker, v, spec = stock.ticker, self._verdict(stock.ticker), self.specs[stock.ticker]
-        self.signaled.add(ticker)
-        self.seq += 1
-        available = self.pick.max_total - self._exposure()
-        qty = position_size(close, spec.volume_step, self.pick.budget_per_position, available)
-        stop = spec.round_price(orr.low)
-        row = dict(id=f"{self.day:%Y%m%d}-{self.seq:02d}", data=self.day.isoformat(),
-                   hora=f"{bar_time:%H:%M}", ticker=ticker, noticia=v.sentiment,
-                   relevancia=v.relevance, preco_sinal=close, faixa_max=orr.high,
-                   faixa_min=orr.low, fech_anterior=prev_close, qtd=qty, stop=stop)
+    def _quantity(self, price: float, stop: float, spec: SymbolSpec, available: float) -> int:
+        qty = position_size(price, spec.volume_step, self.pick.budget_per_position, available)
+        return cap_by_risk(qty, price, stop, spec.volume_step,
+                           self.pick.max_risk_pct * self.pick.max_total)
 
-        if not news_allows(v.sentiment, v.relevance, self.pick.min_relevance):
-            reason = f"notícia {v.sentiment}/{v.relevance}"
-        elif stale:
-            reason = "sinal antigo (robô fora do ar no fechamento da barra)"
-        elif self.halted:
+    def _handle_candidate(self, stock: Stock, bar_time: pd.Timestamp, ev: Evaluation, orr,
+                          prev_close: float | None) -> None:
+        """Compra a candidata se houver capital; senão registra (uma vez por dia) e ela
+        continua concorrendo nas próximas barras, se o capital for liberado."""
+        ticker, v, spec = stock.ticker, self._verdict(stock.ticker), self.specs[stock.ticker]
+        stop = spec.round_price(ev.stop)
+        available = self.pick.max_total - self._exposure()
+        qty = self._quantity(ev.price, stop, spec, available)
+        if ticker in self.signaled:
+            sid = self.signaled[ticker]
+        else:
+            self.seq += 1
+            sid = f"{self.day:%Y%m%d}-{self.seq:02d}"
+        score = f"pontuação {ev.score}/{SCORE_MAX} ({ev.describe()})"
+        row = dict(id=sid, data=self.day.isoformat(), hora=f"{bar_time:%H:%M}", ticker=ticker,
+                   noticia=v.sentiment, relevancia=v.relevance, preco_sinal=ev.price,
+                   faixa_max=orr.high, faixa_min=orr.low, fech_anterior=prev_close, qtd=qty,
+                   stop=stop)
+        if self.halted:
             reason = self.halted
-        elif (close - orr.low) / close > self.pick.max_stop_pct:
-            reason = f"stop a {(close - orr.low) / close:.1%} do preço"
         elif qty < spec.volume_min:
-            reason = (f"limite total de R$ {self.pick.max_total:,.0f} (sobram R$ {available:,.0f}"
-                      f", 1 lote custa R$ {close * spec.volume_step:,.0f})")
+            reason = (f"sem capital ou risco acima de {self.pick.max_risk_pct:.0%} (sobram "
+                      f"R$ {available:,.0f}, 1 lote custa R$ {ev.price * spec.volume_step:,.0f})")
         else:
             reason = None
-        if reason is not None:
-            # registro: quantidade de referência (sem outras posições abertas), para os
-            # resultados simulados serem comparáveis entre si
-            row["qtd"] = position_size(close, spec.volume_step, self.pick.budget_per_position,
-                                       self.pick.max_total)
         if reason is None:
             try:
                 if self.dry_run:
@@ -340,18 +373,23 @@ class PickingEngine:
                     res = self.broker.market_order(ticker, Side.BUY, qty, sl=stop,
                                                    comment="stocker picking")
                     price, order = res.price, res.order_id
-                row.update(acao="compra", motivo="notícia positiva + rompimento",
-                           preco_entrada=price, ordem=order)
+                row.update(acao="compra", motivo=score, preco_entrada=price, ordem=order)
                 self.bought[ticker] = dict(row)
-                log.info("%s %s compra %d a %.2f, stop %.2f | %s/%s: %s",
+                self.signaled[ticker] = sid
+                log.info("%s %s compra %d a %.2f, stop %.2f | %s | notícia %s/%s: %s",
                          "[SIMULADO]" if self.dry_run else "[ORDEM]", ticker, qty, price, stop,
-                         v.sentiment, v.relevance, v.reason)
+                         score, v.sentiment, v.relevance, v.reason)
+                self.journal.signal(row)
+                return
             except BrokerError as exc:
                 reason = f"ordem recusada: {exc}"
-        if reason is not None:
-            row.update(acao="registro", motivo=reason)
-            log.info("sinal %s %s a %.2f não comprado: %s", ticker, f"{bar_time:%H:%M}", close,
-                     reason)
+        if ticker in self.signaled:
+            return  # já registrada hoje; segue concorrendo
+        self.signaled[ticker] = sid
+        # registro: quantidade de referência (sem outras posições), para comparar depois
+        row["qtd"] = self._quantity(ev.price, stop, spec, self.pick.max_total)
+        row.update(acao="registro", motivo=f"{score}; {reason}")
+        log.info("%s %s não comprada: %s; %s", ticker, f"{bar_time:%H:%M}", score, reason)
         self.journal.signal(row)
 
     # -- fim do dia -------------------------------------------------------------------

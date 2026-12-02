@@ -26,7 +26,7 @@ HARD_STOP = datetime.strptime("18:00", "%H:%M").time()  # limite para encerrar s
 
 BARS = 200  # o dia de hoje (~85 barras M5) e o fim do pregão anterior
 DAILY_BARS = 130   # MM50 de 10 pregões antes, retorno de 60 e resistência de 120 pregões
-HISTORY_M5 = 2500  # ~25 pregões de M5: volume médio da faixa de abertura
+HISTORY_M5 = 2500  # ~25 pregões de M5: volume típico da faixa de abertura
 
 
 class PickingEngine:

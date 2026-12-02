@@ -23,8 +23,9 @@ Tarefas para o Claude rodando no Windows, em `C:\projetos\stocker`. Fazer na ord
   4-10% das ações passaram de 1,5x em 30/11-02/12. Achado: a média de 20 pregões é puxada
   por dias atípicos (13/11, 27/11, 03/11). Para a ação típica, a média fica 1,43x acima da
   mediana; na RAIL3 fica 19x (11/11 teve 31,5 milhões na faixa, 239x a mediana). Na prática,
-  "1,5x a média" vira cerca de 2,1x o volume normal. Proposta, a decidir (as regras estão
-  congeladas no teste): usar a mediana dos 20 pregões no lugar da média.
+  "1,5x a média" vira cerca de 2,1x o volume normal. **Decidido:** passa a ser 1,5x a
+  MEDIANA dos 20 pregões, a partir de 03/12. Se a mediana não performar bem, testar a
+  média aparada (STATUS.md).
 - **4.** No Windows o `git status` não mostra o ruído de CRLF (o `core.autocrlf` normaliza).
   Nada feito.
 

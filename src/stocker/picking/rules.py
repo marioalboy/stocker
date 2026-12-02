@@ -11,7 +11,7 @@
      da faixa) a mais de 3% do preço;
    - pontua (máximo 11): força relativa (retorno de 60 pregões acima do BOVA11) 3;
      espaço até a resistência (máxima de 120 pregões) de pelo menos 2x o risco, ou
-     topo, 1; volume da faixa >= 1,5x a média dos 20 pregões anteriores 1; preço acima
+     topo, 1; volume da faixa >= 1,5x a mediana dos 20 pregões anteriores 1; preço acima
      da VWAP do dia 1; acima da abertura 1; gap de abertura entre -1% e +3% 1; perto da
      máxima do dia (terço superior) 1; notícia positiva: relevância media 1, alta 2.
 4. Compra as de pontuação >= mínimo (padrão 8), da maior para a menor (empate: maior
@@ -72,7 +72,9 @@ class DailyContext:
     ma50_before: float          # MM50 de 10 pregões antes
     ret60: float                # retorno dos últimos 60 pregões
     resistance: float           # máxima dos 120 pregões anteriores
-    or_volume_avg: float | None  # volume médio da faixa de abertura, 20 pregões anteriores
+    # volume típico da faixa de abertura: MEDIANA dos 20 pregões anteriores (a média era
+    # puxada por dias atípicos, como leilões e blocos; desde 03/12/2026)
+    or_volume_median: float | None
 
 
 def daily_context(d1: pd.DataFrame, m5: pd.DataFrame, today: date, open_time: time,
@@ -83,7 +85,7 @@ def daily_context(d1: pd.DataFrame, m5: pd.DataFrame, today: date, open_time: ti
         return None
     c = d1["close"]
     ma50 = c.rolling(50).mean()
-    or_avg = None
+    or_median = None
     if m5 is not None and not m5.empty:
         m5 = m5[m5.index.normalize() < pd.Timestamp(today)]
         mins = m5.index.hour * 60 + m5.index.minute
@@ -91,10 +93,10 @@ def daily_context(d1: pd.DataFrame, m5: pd.DataFrame, today: date, open_time: ti
         rng = m5[(mins >= start) & (mins < start + minutes)]
         per_day = rng["volume"].groupby(rng.index.normalize()).sum().tail(20)
         if len(per_day) >= 5:
-            or_avg = float(per_day.mean())
+            or_median = float(per_day.median())
     return DailyContext(prev_close=float(c.iloc[-1]), ma50=float(ma50.iloc[-1]),
                         ma50_before=float(ma50.iloc[-11]), ret60=float(c.iloc[-1] / c.iloc[-61] - 1),
-                        resistance=float(d1["high"].tail(120).max()), or_volume_avg=or_avg)
+                        resistance=float(d1["high"].tail(120).max()), or_volume_median=or_median)
 
 
 @dataclass(frozen=True)
@@ -145,7 +147,7 @@ def evaluate(today: pd.DataFrame, orr: OpeningRange, ctx: DailyContext | None,
         "forca_relativa": 3 if market_ret60 is not None and rs_margin > 0 else 0,
         "espaco": 1 if price >= ctx.resistance
         or ctx.resistance - price >= 2 * (price - stop) else 0,
-        "volume": 1 if ctx.or_volume_avg and orr.volume >= 1.5 * ctx.or_volume_avg else 0,
+        "volume": 1 if ctx.or_volume_median and orr.volume >= 1.5 * ctx.or_volume_median else 0,
         "vwap": 1 if price > vwap else 0,
         "abertura": 1 if price > day_open else 0,
         "gap": 1 if -0.01 <= gap <= 0.03 else 0,

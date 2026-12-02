@@ -160,7 +160,7 @@ def _daily(last_close=20.0, first_close=14.0, n=130, end=None):
 
 
 CTX = DailyContext(prev_close=20.0, ma50=18.0, ma50_before=17.5, ret60=0.10,
-                   resistance=20.1, or_volume_avg=2500.0)
+                   resistance=20.1, or_volume_median=2500.0)
 
 
 def test_daily_context_from_history():
@@ -169,7 +169,10 @@ def test_daily_context_from_history():
     assert ctx.prev_close == pytest.approx(20.0) and ctx.ma50 < 20.0
     assert ctx.ma50 > ctx.ma50_before and ctx.ret60 > 0
     assert ctx.resistance == pytest.approx(20.1)
-    assert ctx.or_volume_avg == pytest.approx(3000.0)  # 3 barras de 1.000 na faixa
+    assert ctx.or_volume_median == pytest.approx(3000.0)  # 3 barras de 1.000 na faixa
+    # um dia atípico (bloco, leilão) não muda o volume típico: mediana, não média
+    m5.loc[m5.index.normalize() == pd.Timestamp(DAY - timedelta(days=2)), "volume"] = 1e6
+    assert daily_context(_daily(), m5, DAY, time(10), 15).or_volume_median ==         pytest.approx(3000.0)
     assert daily_context(_daily(n=40), m5, DAY, time(10), 15) is None  # pouco histórico
 
 

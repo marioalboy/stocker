@@ -250,7 +250,7 @@ do dia. Sem backtest (as notícias do passado não são reproduzíveis); avalia�
   compra a comprar errado" e não esperar até 12:00 se a ação já atingiu o gatilho.
 - Regra (detalhes no docstring de `picking/rules.py`): elimina fora da tendência (MM50),
   notícia negativa, preço na faixa, stop > 3%; pontua força relativa 60d x BOVA11 (3),
-  espaço ≥ 2R, volume da faixa ≥ 1,5x, VWAP, abertura, gap moderado, perto da máxima
+  espaço ≥ 2R, volume da faixa ≥ 1,5x (mediana desde 03/12), VWAP, abertura, gap moderado, perto da máxima
   (1 cada), notícia positiva (1/2); compra ≥ 8 de 11 a partir das 10:30, a melhor
   primeiro; risco ≤ 2% de R$ 10 mil por operação. Classificador: proventos, OPA e
   recomendações passam a neutra/baixa.
@@ -258,6 +258,19 @@ do dia. Sem backtest (as notícias do passado não são reproduzíveis); avalia�
   10:30: 19 de 74 ações em tendência; 3 com 8 pontos (GGBR4, TIMS3, GOAU4).
 - A tabela `avaliacoes` grava a pontuação de todas as ações a cada barra; com algumas
   semanas, calibrar pesos e mínimo (fora da amostra) com os dados da demo.
+
+### Volume da faixa contra a MEDIANA (a partir de 03/12/2026)
+- O ponto `volume` quase nunca saía: a média de 20 pregões do volume da faixa
+  10:00-10:15 era puxada por dias atípicos (13/11, 27/11, 03/11). Para a ação típica, a
+  média ficava 1,43x acima da mediana; na RAIL3, 19x (11/11 teve 239x o normal). "1,5x a
+  média" virava cerca de 2,1x o volume normal. Agora é 1,5x a MEDIANA dos 20 pregões
+  (decisão do usuário em 02/12). Única mudança de regra no meio do teste; separar
+  antes e depois de 03/12 ao calibrar.
+- Se a mediana não performar bem, testar a MÉDIA APARADA (ex.: sem os 10% maiores e
+  menores dias) antes de voltar à média simples.
+- Mesma data: corrigido o contexto diário atrasado um dia (gap, MM50, força relativa e
+  resistência usavam o fechamento de anteontem em 01/12 e 02/12). Ver
+  docs/pendencias_2026-12-02.md.
 
 ### Observação depois das 12:00 (a partir de 02/12/2026)
 - Pedido do usuário (01/12): durante o teste, medir se valeria comprar depois de

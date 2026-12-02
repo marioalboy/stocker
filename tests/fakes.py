@@ -42,8 +42,13 @@ class FakeBroker(Broker):
         df = self.bars[symbol].iloc[: self.cursor[symbol]]
         return df.iloc[-count:]
 
+    def recent_bars(self, symbol, timeframe, count):
+        # não há barra em formação aqui: as mesmas de closed_bars (FakeBroker.closed_bars,
+        # para que subclasses que pulam a última barra não afetem este método)
+        return FakeBroker.closed_bars(self, symbol, timeframe, count)
+
     def last_price(self, symbol, side):
-        return float(self.closed_bars(symbol, "", 1)["close"].iloc[-1])
+        return float(FakeBroker.closed_bars(self, symbol, "", 1)["close"].iloc[-1])
 
     def position(self, symbol):
         return self.positions.get(symbol, 0.0)

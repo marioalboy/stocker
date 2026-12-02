@@ -123,11 +123,17 @@ class MT5Broker(Broker):
         )
 
     def closed_bars(self, symbol: str, timeframe: str, count: int) -> pd.DataFrame:
+        # posição 1 = pula a barra em formação
+        return self._rates(symbol, timeframe, 1, count)
+
+    def recent_bars(self, symbol: str, timeframe: str, count: int) -> pd.DataFrame:
+        return self._rates(symbol, timeframe, 0, count)
+
+    def _rates(self, symbol: str, timeframe: str, start: int, count: int) -> pd.DataFrame:
         tf = getattr(self.mt5, f"TIMEFRAME_{timeframe.upper()}", None)
         if tf is None:
             raise BrokerError(f"timeframe inválido: {timeframe}")
-        # posição 1 = pula a barra em formação
-        rates = self.mt5.copy_rates_from_pos(symbol, tf, 1, count)
+        rates = self.mt5.copy_rates_from_pos(symbol, tf, start, count)
         if rates is None or len(rates) == 0:
             raise BrokerError(f"sem barras para {symbol}: {self.mt5.last_error()}")
         df = pd.DataFrame(rates)

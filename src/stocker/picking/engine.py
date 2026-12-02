@@ -79,12 +79,15 @@ class PickingEngine:
         self.journal.save_universe(day, self.stocks)
 
     def _load_context(self, day: date) -> None:
-        """Médias, força relativa, resistência e volume usual da abertura de cada ação."""
+        """Médias, força relativa, resistência e volume usual da abertura de cada ação.
+
+        Roda antes do pregão: usa `recent_bars` (com a última barra) e descarta as de hoje pela
+        data. Com `closed_bars`, a barra D1 de ontem, já fechada, seria pulada."""
         self.contexts: dict[str, DailyContext | None] = {}
         self.market_ret60: float | None = None
         try:
             self.broker.symbol_spec(self.pick.market_symbol)  # põe no Market Watch
-            m = self.broker.closed_bars(self.pick.market_symbol, "D1", DAILY_BARS)
+            m = self.broker.recent_bars(self.pick.market_symbol, "D1", DAILY_BARS)
             m = m[m.index.normalize() < pd.Timestamp(day)]
             self.market_ret60 = float(m["close"].iloc[-1] / m["close"].iloc[-61] - 1)
         except (BrokerError, IndexError) as exc:
@@ -92,8 +95,8 @@ class PickingEngine:
                         self.pick.market_symbol, exc)
         for stock in self.stocks:
             try:
-                d1 = self.broker.closed_bars(stock.ticker, "D1", DAILY_BARS)
-                m5 = self.broker.closed_bars(stock.ticker, self.pick.timeframe, HISTORY_M5)
+                d1 = self.broker.recent_bars(stock.ticker, "D1", DAILY_BARS)
+                m5 = self.broker.recent_bars(stock.ticker, self.pick.timeframe, HISTORY_M5)
                 self.contexts[stock.ticker] = daily_context(
                     d1, m5, day, self.pick.open_time, self.pick.range_minutes)
             except BrokerError as exc:

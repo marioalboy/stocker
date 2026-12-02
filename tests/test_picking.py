@@ -389,6 +389,41 @@ def test_full_day_ranks_by_score_up_to_total_limit(tmp_path):
     assert set(bars["ticker"]) == set(cls["ticker"]) and len(bars) > 5 * 60
 
 
+class SkipLastBroker(FakeBroker):
+    """Como o MT5: `closed_bars` sempre pula a barra mais recente (supondo que esteja em
+    formação), mesmo quando ela já fechou; `recent_bars` traz todas."""
+
+    def closed_bars(self, symbol, timeframe, count):
+        return super().closed_bars(symbol, timeframe, count + 1).iloc[:-1]
+
+
+def test_context_before_the_open_uses_yesterdays_close(tmp_path):
+    """Às 09:02 ainda não há barra D1 de hoje: a última barra é a de ontem, já fechada, e o
+    contexto não pode pulá-la (pendências de 02/12, item 2)."""
+    def with_yesterday(d1, close):
+        row = pd.DataFrame({"open": close, "high": close + 0.1, "low": close - 0.1,
+                            "close": close, "volume": 1e6},
+                           index=[pd.Timestamp(DAY - timedelta(days=1))])
+        return pd.concat([d1, row])
+
+    # ações em alta até sexta (20,0) e queda de 2% na segunda, véspera de DAY (19,6)
+    broker = SkipLastBroker({"AAAA3": _stock_day(4, prev_close=19.6)}, daily={
+        "AAAA3": with_yesterday(_daily(20.0, 14.0, end=DAY - timedelta(days=2)), 19.6),
+        "BOVA11": with_yesterday(_daily(100.0, 100.0, end=DAY - timedelta(days=2)), 102.0)})
+    eng, _ = _engine(tmp_path, broker, {"AAAA3": NEU})
+    eng.setup()
+    eng._load_universe(DAY)
+    eng._load_context(DAY)
+    ctx = eng.contexts["AAAA3"]
+    assert ctx.prev_close == pytest.approx(19.6)
+    assert eng.market_ret60 == pytest.approx(0.02)
+    # abre 0,3% abaixo de ontem: ganha o ponto de gap (com o fechamento de sexta, -2,3%, não)
+    bars = _bars(DAY, [19.6, 19.7, 19.6, 19.9, 20.0], prev=19.55)
+    ev = evaluate(bars, opening_range(bars, time(10), 15), ctx, eng.market_ret60, "neutra",
+                  "baixa")
+    assert ev.points["gap"] == 1
+
+
 def test_day_finished_only_after_flatten_and_report(tmp_path):
     broker = FakeBroker({"AAAA3": _stock_day(4)})
     eng, clock = _engine(tmp_path, broker, {"AAAA3": POS})

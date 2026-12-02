@@ -88,6 +88,12 @@ class Broker(ABC):
     def closed_bars(self, symbol: str, timeframe: str, count: int) -> pd.DataFrame:
         """Últimas `count` barras FECHADAS (sem a barra em formação)."""
 
+    def recent_bars(self, symbol: str, timeframe: str, count: int) -> pd.DataFrame:
+        """Últimas `count` barras, incluindo a mais recente, esteja ela fechada ou não. Para
+        quem filtra por data: antes do pregão, a última barra D1 é a de ontem, já fechada, e
+        `closed_bars` a pularia."""
+        return self.closed_bars(symbol, timeframe, count)
+
     @abstractmethod
     def last_price(self, symbol: str, side: Side) -> float:
         """Preço de execução estimado: ask para compra, bid para venda."""

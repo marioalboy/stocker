@@ -18,6 +18,7 @@ from .base import (
     BrokerError,
     Deal,
     LiveTradingBlocked,
+    OpenPosition,
     OrderResult,
     Side,
     SymbolSpec,
@@ -183,6 +184,18 @@ class MT5Broker(Broker):
             sign = 1 if p.type == self.mt5.POSITION_TYPE_BUY else -1
             net[p.symbol] = net.get(p.symbol, 0.0) + sign * p.volume
         return {s: v for s, v in net.items() if abs(v) > 1e-9}
+
+    def position_details(self) -> list[OpenPosition]:
+        positions = self.mt5.positions_get()
+        if positions is None:
+            raise BrokerError(f"positions_get falhou: {self.mt5.last_error()}")
+        return [OpenPosition(
+            symbol=p.symbol,
+            side=Side.BUY if p.type == self.mt5.POSITION_TYPE_BUY else Side.SELL,
+            volume=p.volume, price_open=p.price_open, price_current=p.price_current,
+            sl=p.sl or None, tp=p.tp or None, profit=p.profit,
+            opened_at=pd.Timestamp(p.time, unit="s"), ticket=p.ticket,
+        ) for p in positions]
 
     def deals(self, symbol: str, since: pd.Timestamp) -> list[Deal]:
         # Janela folgada (o terminal trata as datas do pedido com fuso próprio) e filtro

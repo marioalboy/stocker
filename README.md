@@ -88,6 +88,17 @@ confirmação.
 
 Para enviar ordens na **demo**, coloque `dry_run: false` no `config/config.yaml`.
 
+Para ver as posições abertas na conta, sem enviar nenhuma ordem:
+
+```powershell
+stocker posicoes                      # todas: entrada, cotação atual, stop, alvo e resultado
+stocker posicoes --symbol PETR4       # só este ativo (pode repetir)
+```
+
+A coluna "até stop" é quanto o preço ainda pode andar contra a posição até o stop, em % da
+cotação atual; o resultado em R$ é o que o MT5 calcula. Avisa posição sem stop na
+corretora e cotação que já passou do stop.
+
 Para zerar posições abertas a mercado (pare o robô antes, senão ele pode reabrir a
 posição na próxima barra):
 

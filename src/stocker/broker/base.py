@@ -71,6 +71,22 @@ class Deal:
     by_stop: bool = False  # executado pelo stop (sl) da posição
 
 
+@dataclass(frozen=True)
+class OpenPosition:
+    """Posição aberta como a corretora a mostra (uma por ticket)."""
+
+    symbol: str
+    side: Side
+    volume: float
+    price_open: float
+    price_current: float
+    sl: float | None  # None = sem stop na corretora
+    tp: float | None
+    profit: float  # resultado aberto na moeda da conta, calculado pela corretora
+    opened_at: pd.Timestamp  # horário do servidor
+    ticket: int = 0
+
+
 class Broker(ABC):
     @abstractmethod
     def connect(self) -> None: ...
@@ -104,6 +120,10 @@ class Broker(ABC):
 
     def open_positions(self) -> dict[str, float]:
         """Posição líquida de cada ativo com posição aberta na conta."""
+        raise NotImplementedError
+
+    def position_details(self) -> list[OpenPosition]:
+        """Posições abertas na conta com entrada, cotação atual, stop e alvo."""
         raise NotImplementedError
 
     def deals(self, symbol: str, since: pd.Timestamp) -> list[Deal]:

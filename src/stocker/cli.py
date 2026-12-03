@@ -1,5 +1,5 @@
 """Linha de comando: `stocker run`, `picking`, `noticias`, `backtest`, `optimize`, `export`,
-`flatten` e `check`."""
+`flatten`, `posicoes` e `check`."""
 
 from __future__ import annotations
 
@@ -297,6 +297,38 @@ def cmd_flatten(args) -> int:
         broker.shutdown()
 
 
+def cmd_positions(args) -> int:
+    from .broker.mt5 import MT5Broker
+    from .contracts import resolve_symbol
+    from .positions import format_positions
+
+    config = load_config(args.config) if Path(args.config).exists() else Config()
+    symbols = {resolve_symbol(s, date.today()) for s in args.symbol} if args.symbol else None
+    try:
+        broker = MT5Broker(config.mt5, allow_live=config.live_unlocked)
+        broker.connect()
+    except BrokerError as exc:
+        print(f"[FALHA] {exc}", file=sys.stderr)
+        return 1
+    try:
+        account = broker.account()
+        positions = broker.position_details()
+        if symbols:
+            positions = [p for p in positions if p.symbol in symbols]
+        kind = "DEMO" if account.is_demo else "REAL"
+        print(f"conta {account.login} em {account.server} ({kind}), "
+              f"patrimônio R$ {account.equity:,.2f}".replace(",", "_").replace(".", ",")
+              .replace("_", "."))
+        for text in format_positions(positions):
+            print(text)
+        return 0
+    except BrokerError as exc:
+        print(f"[FALHA] {exc}", file=sys.stderr)
+        return 1
+    finally:
+        broker.shutdown()
+
+
 def cmd_check(args) -> int:
     from .broker.mt5 import MT5Broker
     from .diagnostics import run_check
@@ -479,6 +511,12 @@ def main(argv: list[str] | None = None) -> int:
                          "padrão: todas as posições da conta")
     fl.add_argument("--yes", action="store_true", help="não pede confirmação")
     fl.set_defaults(func=cmd_flatten)
+
+    ps = sub.add_parser("posicoes", help="mostra as posições abertas na conta: entrada, "
+                                         "cotação atual, stop e resultado (não envia ordens)")
+    ps.add_argument("--symbol", action="append", metavar="SIMBOLO",
+                    help="só este ativo (pode repetir; WIN$AUTO vira o contrato vigente)")
+    ps.set_defaults(func=cmd_positions)
 
     ex = sub.add_parser("export", help="baixa barras fechadas do MT5 para um CSV de backtest")
     ex.add_argument("symbol", help="ativo no MT5 (ex.: WIN$, PETR4); WIN$AUTO vira o "

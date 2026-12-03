@@ -293,6 +293,37 @@ do dia. Sem backtest (as notícias do passado não são reproduzíveis); avalia�
   perda de um robô conta para o outro, e um prejuízo de R$ 300 somando os dois para os
   dois no dia.
 
+### Estratégia de saída: estudar DEPOIS da fase de teste (anotado em 03/12/2026)
+As regras da demo seguem congeladas; nada disto muda o robô agora.
+
+O que motivou: em 03/12 as três compras (RDOR3 10:35, FLRY3 10:55, ASAI3 11:30) chegaram a
+somar cerca de +R$ 95 às 11:25 (RDOR3 +1,5% e FLRY3 +1,3%, mais de 1R cada) e ainda
+estavam em +R$ 65 às 12:45; devolveram tudo à tarde e as três saíram no stop: R$ -91 no
+dia. Hoje a saída é só o stop fixo ou a zeragem das 16:30, e isso não parece bom.
+
+Já estudado (`scripts/estudo_picking_saidas.py`, carteira de R$ 10 mil, nota >= 8,
+escolha 07/2022-12/2024, fora da amostra 01/2025-11/2026):
+- Stop móvel (%, kR, mínima de N barras): pior que o fixo em todas as variantes
+  (`docs/picking/stop_movel.md`). Descartado.
+- Zero a zero (empate 1R, +0,5%, +1%, +1,5%): também pior que o fixo. Empate 1R: R$ -8.289
+  na escolha e R$ -3.046 fora, contra R$ -7.411 e R$ -2.371 do fixo
+  (`docs/picking/stop_movel.md`). Corta mais ganhadores do que salva.
+- Alvo (stop gain): o único que melhorou. Alvo 1R: R$ -5.171 na escolha e R$ -1.132 fora;
+  +1,5%: R$ -5.608 e R$ -936 (`docs/picking/stop_gain.md`). Mas continua negativo: a
+  entrada não tem vantagem (PF 0,86 a 0,99 no fixo), e a saída só reduz a perda.
+- Limitações desses estudos: sem o ponto de notícia (não existe no histórico), universo
+  atual do Ibovespa (sobrevivência), resultado no período todo e não por ano.
+
+A testar depois da fase de teste, no mesmo script e com resultado POR ANO:
+1. Saída por horário: zerar às 12:30, 13:00, 14:00 ou 15:00 em vez de 16:30 (em 03/12 a
+   virada veio depois das 13:00). Ainda não testado.
+2. Saída por perda da VWAP do dia ou da mínima da faixa de abertura depois de 12:00.
+3. Saída pelo mercado: zerar quando o BOVA11 (ou o WIN) perde a abertura do dia.
+4. Combinações: alvo 1R ou +1,5% com zeragem por horário; meia posição no alvo 1R e o
+   resto no stop ou no horário.
+5. Refazer o zero a zero com as operações reais da demo (que têm o ponto de notícia), para
+   ver se o resultado do histórico se repete.
+
 ## Próximos passos
 (A lista abaixo foi escrita para o caminho A; os itens 3 e 4, de Profit/NTSL, deixam de
 valer, e os dados históricos passam a vir do próprio MT5.)

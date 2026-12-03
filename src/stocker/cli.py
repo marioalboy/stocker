@@ -316,9 +316,8 @@ def cmd_positions(args) -> int:
         if symbols:
             positions = [p for p in positions if p.symbol in symbols]
         kind = "DEMO" if account.is_demo else "REAL"
-        print(f"conta {account.login} em {account.server} ({kind}), "
-              f"patrimônio R$ {account.equity:,.2f}".replace(",", "_").replace(".", ",")
-              .replace("_", "."))
+        equity = f"{account.equity:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
+        print(f"conta {account.login} em {account.server} ({kind}), patrimônio R$ {equity}")
         for text in format_positions(positions):
             print(text)
         return 0
